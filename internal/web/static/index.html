@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>IBM 3483 3270 terminal</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div id="toolbar">
+  <label>Terminal:</label>
+  <select id="terminal-select" title="The terminal to switch on">
+    <option value="3483">IBM 3483</option>
+    <option value="3472">IBM 3472</option>
+  </select>
+  <button id="btn-power" class="power-off" title="Switch the terminal on or off">&#x23FB; Power on</button>
+  <div class="sep"></div>
+  <label>Host:</label>
+  <input type="text" id="host-input" placeholder="hostname or IP">
+  <label>Port:</label>
+  <input type="text" id="port-input" size="5">
+  <label>Model:</label>
+  <span id="model-label" title="The 3270 model the terminal announces to the host. Change it in the terminal's own Setup (SETUP, or Alt+PA2): Setup display, Model.">2 (24&times;80)</span>
+  <button id="btn-connect">Connect</button>
+  <div class="sep"></div>
+  <!-- Settings: a gray gear icon. The 12 teeth are a thick dashed
+       stroke around the gear body (dash length = 1/24 of the circle,
+       2*pi*9/24 = 2.356), so no hand-drawn tooth path is needed. -->
+  <button id="btn-settings" title="Settings" aria-label="Settings">
+    <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+      <defs>
+        <linearGradient id="gear-metal" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stop-color="#d8d8d8"/>
+          <stop offset="1" stop-color="#8a8a8a"/>
+        </linearGradient>
+      </defs>
+      <circle cx="12" cy="12" r="9.2" fill="none" stroke="url(#gear-metal)"
+              stroke-width="3.2" stroke-dasharray="2.356 2.356"/>
+      <circle cx="12" cy="12" r="8" fill="url(#gear-metal)"/>
+      <circle cx="12" cy="12" r="5.2" fill="#555"/>
+      <circle cx="12" cy="12" r="3.6" fill="url(#gear-metal)"/>
+      <circle cx="12" cy="12" r="1.6" fill="#333"/>
+    </svg>
+  </button>
+  <span id="version-label"></span>
+</div>
+<div id="screen-wrap">
+  <canvas id="screen" tabindex="0"></canvas>
+</div>
+<div id="statusbar">
+  <button id="setup-link" type="button" style="display:none" title="Open the terminal's Setup (presses its Setup key)">SETUP</button>
+  <button id="print-link" type="button" style="display:none" title="Print the screen (local copy) with this computer's print dialog">PRINT</button>
+  <span id="status-text">Powered off</span>
+  <span id="status-traffic" title="Bytes sent to / received from the host"></span>
+  <span id="zoom-controls">
+    <label>Zoom:</label>
+    <button id="btn-zoom-out" title="Make the terminal screen smaller">&minus;</button>
+    <button id="btn-zoom-reset" title="Back to the size that fills the window">100%</button>
+    <button id="btn-zoom-in" title="Make the terminal screen bigger">+</button>
+  </span>
+  <span id="status-led"></span>
+</div>
+<div id="modal-overlay">
+  <div id="keymap-modal">
+    <div class="modal-header">
+      <h2>Settings</h2>
+      <button class="modal-close" id="btn-settings-close">&times;</button>
+    </div>
+    <div class="settings-section">
+      <h3>Display, sound and host</h3>
+      <div class="settings-row">
+        <span class="settings-item">
+          <label for="color-select">Text colour:</label>
+          <select id="color-select">
+            <option value="colour" selected>Terminal colours (3279)</option>
+            <option value="green">IBM Green</option>
+            <option value="amber">DEC Amber</option>
+            <option value="white">White</option>
+            <option value="blue">IBM 3279 Blue</option>
+          </select>
+        </span>
+        <span class="settings-item">
+          <label for="sound-select">Sound:</label>
+          <select id="sound-select">
+            <option value="on" selected>On (alarm and key click)</option>
+            <option value="off">Off</option>
+          </select>
+        </span>
+        <span class="settings-item">
+          <label for="click-style">Keyboard click:</label>
+          <select id="click-style">
+            <option value="synthetic" selected>Synthetic</option>
+            <option value="realistic">Realistic (recorded IBM 122-key keyboard)</option>
+          </select>
+        </span>
+        <span class="settings-item">
+          <input type="checkbox" id="mute-click">
+          <label for="mute-click">Mute keyboard click</label>
+        </span>
+      </div>
+      <div class="settings-row">
+        <span class="settings-item">
+          <label for="codepage-select">Codepage:</label>
+          <select id="codepage-select">
+            <option value="37" selected>37 (US/Canada)</option>
+            <option value="500">500 (International)</option>
+            <option value="273">273 (German)</option>
+            <option value="277">277 (Danish/Norwegian)</option>
+            <option value="278">278 (Swedish/Finnish)</option>
+            <option value="280">280 (Italian)</option>
+            <option value="284">284 (Spanish)</option>
+            <option value="285">285 (UK)</option>
+            <option value="297">297 (French)</option>
+            <option value="870">870 (Latin-2)</option>
+            <option value="871">871 (Icelandic)</option>
+          </select>
+          <span class="settings-hint">(next connect)</span>
+        </span>
+      </div>
+    </div>
+    <div class="settings-section">
+      <h3>Keyboard Mapping</h3>
+      <p class="settings-hint">Click a key, then press the PC key (with
+      Ctrl/Shift/Alt if wanted) that should act as that key of the
+      terminal's IBM 122-key keyboard. Unmapped keys type as the key in
+      the same position.</p>
+    </div>
+    <div id="keymap-list"></div>
+    <div class="modal-buttons">
+      <button id="btn-keymap-reset">Reset Defaults</button>
+      <button class="primary" id="btn-settings-done">Close</button>
+    </div>
+  </div>
+</div>
+<script src="/static/terminal.js"></script>
+</body>
+</html>

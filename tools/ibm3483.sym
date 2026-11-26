@@ -1,0 +1,64 @@
+# IBM 3483 symbols: SSSS:OOOO name ; comment
+# ROM addresses (80000-FFFFF) become labels in the listing; others are
+# listed in the header.  Confidence: [C] confirmed, [L] likely, [G] guess.
+
+# --- ROM routines ---------------------------------------------------------
+C000:7FF2 pcb_init          ; [C] relocate 186 PCB (OUT FFFE,18FF), set up ICU
+C000:8220 delay_loop        ; [L] software delay (timers are never used)
+C000:8361 beep              ; [L] tone via 5840:0002 (bit 15 = sound off)
+C000:8DFC reset_entry       ; [C] reset vector target
+C000:8E4F post_start        ; [C] cli; DS=SS=2000; gate-array init
+C000:8E02 post_call_test    ; [L] calls a POST test through RAM 0:0118..
+C000:8F45 post_after_rom    ; [C] after RAM/stack/ROM checks
+C000:9207 post_script       ; [L] POST script interpreter
+C000:9AC1 copy_vectors      ; [C] copy file 0x5C.. to RAM 0:0014 (0x7EC bytes)
+C000:9AD6 copy_config_dflt  ; [L] copy default config (file 0xC48)
+C000:9A55 read_straps       ; [L] straps 5840:000E -> POST mode [2000:04AE]
+C000:9D34 post_t5           ; [L] POST test 5
+C000:9D45 post_t6           ; [L] POST test 6
+C000:9E00 coax_wrap_test    ; [L] coax wrap self-test (to A4F0)
+C000:A572 post_t11_optrom   ; [L] option ROM test (sig 7132 at 60000)
+C000:A674 post_t4           ; [L] POST test 4 (40000)
+C000:A77C post_t16          ; [L] POST test 16
+C000:A794 post_t17          ; [L] POST test 17
+C000:B1B2 post_t12          ; [L] POST test 12
+C000:B209 post_t13          ; [L] POST test 13
+C000:B4EE post_t14          ; [L] POST test 14
+C000:B512 post_t15          ; [L] POST test 15
+C000:B634 monitor_id_sense  ; [L] read monitor ID via 5800:0026 mux
+C000:BAF8 post_t10          ; [L] POST test 10
+C000:BC16 post_t8_9         ; [L] POST tests 8/9
+C000:BD56 post_ram_test     ; [L] POST tests 1-3, regions at C000:C03A
+C000:C08A post_t7_video     ; [L] POST test 7 (video)
+C000:CF1A ram_pretest       ; [C] RAM pre-test (table C000:D0AE)
+C000:CF85 stack_test        ; [L] stack/CALL test
+C000:D04A stack_test2       ; [L]
+D000:3288 kbd_rearm         ; [L] re-arm PS/2 receiver (5840:8=FFFF, :6=4)
+D000:564C load_crtc         ; [L] load video timing table (file 0x17AC)
+D000:6E76 coax_setup        ; [L] load coax microcode tables, IDs
+D000:7042 coax_ucode_load   ; [L] copy command table to RAM 9A00..
+E000:D28A printer_port      ; [L] parallel printer (5840:0A/0C)
+E000:DE92 main_start        ; [C] main firmware start after POST
+F000:9487 nmi_handler       ; [L] NMI (vector 2) fault report
+F000:9560 int0_isr          ; [C] INT0 (vec 20h/21h): 5810:0C/20 status
+F000:967A int80_services    ; [L] software services, function in [0691]
+F000:9D67 load_control_reg  ; [L] LCR handler (reads 5030:0002)
+F000:A824 coax_irq_dispatch ; [L] per-bit coax status dispatch
+
+# --- RAM / hardware -------------------------------------------------------
+0000:9A00 coax_ucode_lo     ; [L] coax command microcode table (low)
+0000:9E00 coax_ucode_hi     ; [L] coax command microcode table (high)
+0C00:0000 regen_buffer      ; [L] char + EAB byte per cell
+2000:0000 dgroup            ; [C] data / stack segment
+4740:0000 config_a          ; [L] 256-byte config block copy A (sum 3317)
+4750:0000 config_b          ; [L] 256-byte config block copy B
+4000:7C04 poweron_count     ; [L] 32-bit power-on counter (47C04)
+4000:7E30 nv_signature      ; [L] ABCD signature (47E30)
+5030:0000 coax_poll_resp    ; [G] POLL response / status staging
+5030:0002 coax_lcr          ; [L] Load Control Register value
+5030:0012 coax_term_id      ; [L] terminal ID (model + keyboard)
+5030:0020 coax_ext_id       ; [L] extended ID bytes (+20..+26)
+5800:0000 ga_video          ; [C] video gate array
+5810:0000 ga_coax           ; [C] coax / DMA gate array
+5840:0000 ga_sys            ; [C] system gate array
+8FF0:0000 pcb186            ; [C] 80186 peripheral control block

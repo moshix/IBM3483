@@ -1,0 +1,1281 @@
+// webibm3483 browser side (adapted from ../ibm3486): draws the emulated
+// IBM 3483's screen with the terminal's own font (decoded from its
+// display memory) and colours (its palette registers), and passes
+// physical key presses to the emulated keyboard. All terminal logic runs
+// in the emulated firmware on the server.
+'use strict';
+
+const GLYPH_W = 16;    // font RAM glyphs are up to 16 dots wide
+const FONT_ROWS = 32;  // font RAM holds up to 32 pixel rows per glyph
+const FONT_RIGHT = 0x2000; // right glyph halves start 8K after the left
+const FONT2 = 0x4000;  // font 2 (attribute bit 7) follows font 1
+let cellW = 9;         // dots per cell, from the server (the 3483 font is 9 wide)
+let cellH = 19;        // scan lines per character row, from the timing registers
+// Monochrome phosphor colours (Settings > Display, as in ../ibm3486):
+// normal and high intensity.
+// High intensity was raised on request (+15%, then +10%; channels capped
+// at 255).
+// - Amber high keeps the hue of normal amber: (G-B)/(R-B) = 2/3, as in
+//   E0 96 00. Raising green alone had made it yellow.
+// - White high is at full brightness, so normal white was lowered by
+//   1/1.2 instead (C8C8BC -> A7A79D). The highlight now stands out 20%
+//   more.
+const PHOSPHORS = {
+  green: { normal: [0x2a, 0xc8, 0x55], high: [0x97, 0xff, 0xc2] },
+  // DEC amber, as on the VT200 series (VT220): the saturated orange-amber
+  // of the P3-type amber phosphor, high intensity #FFB000 (the usual
+  // approximation; no official DEC RGB value exists), normal a dimmer
+  // shade of the same hue
+  amber: { normal: [0xd0, 0x8a, 0x00], high: [0xff, 0xb0, 0x00] },
+  white: { normal: [0xa7, 0xa7, 0x9d], high: [0xff, 0xff, 0xff] },
+  // the blue of the IBM 3279 colour display (an approximation: a bright,
+  // slightly violet blue that still reads well on black)
+  blue: { normal: [0x50, 0x8c, 0xff], high: [0xa0, 0xc8, 0xff] },
+};
+// Text colour "colour" draws with the terminal's own palette (3279
+// colours, as the firmware programs them); the phosphor choices draw a
+// monochrome display, bright for white/red/yellow/pink, normal otherwise.
+const COLORS = {       // the colours in use, normal and high intensity
+  normal: PHOSPHORS.green.normal,
+  high: PHOSPHORS.green.high,
+  black: [0, 0, 0],
+};
+
+// User settings kept by the browser across restarts: last host and port,
+// terminal model, codepage, colour, sound and zoom (the key mapping has
+// its own entry). They live in cookies named ibm3483_settings and
+// ibm3483_keymap (kept 10 years), with a copy in localStorage as a
+// fallback; server-side defaults apply only to what was never set.
+const SETTINGS_STORE = 'webibm3483-settings';
+const SETTINGS_COOKIE = 'ibm3483_settings';
+const KEYMAP_COOKIE = 'ibm3483_keymap';
+const COOKIE_MAX_AGE = 10 * 365 * 24 * 3600;
+
+// readStore returns the saved JSON text of a setting group: the cookie,
+// else the localStorage copy (settings saved before the cookies).
+function readStore(cookie, store) {
+  for (const part of (document.cookie || '').split(';')) {
+    const eq = part.indexOf('=');
+    if (eq > 0 && part.slice(0, eq).trim() === cookie) {
+      try { return decodeURIComponent(part.slice(eq + 1)); } catch (e) { break; }
+    }
+  }
+  try { return localStorage.getItem(store); } catch (e) { return null; }
+}
+
+// writeStore saves a setting group as a cookie and in localStorage.
+function writeStore(cookie, store, text) {
+  try {
+    document.cookie = cookie + '=' + encodeURIComponent(text) +
+      '; Max-Age=' + COOKIE_MAX_AGE + '; Path=/; SameSite=Strict';
+  } catch (e) { /* cookies disabled */ }
+  try { localStorage.setItem(store, text); } catch (e) { /* private mode */ }
+}
+
+let settings = {};
+try {
+  settings = JSON.parse(readStore(SETTINGS_COOKIE, SETTINGS_STORE) || '{}') || {};
+} catch (e) { settings = {}; /* bad JSON */ }
+function saveSetting(name, value) {
+  settings[name] = value;
+  writeStore(SETTINGS_COOKIE, SETTINGS_STORE, JSON.stringify(settings));
+}
+
+const defaults = window.WEBIBM3483_DEFAULTS || { model: '2', host: '', port: 3270 };
+const canvas = document.getElementById('screen');
+const ctx = canvas.getContext('2d');
+const statusText = document.getElementById('status-text');
+const statusLED = document.getElementById('status-led');
+
+const hostInput = document.getElementById('host-input');
+const portInput = document.getElementById('port-input');
+hostInput.value = settings.host !== undefined ? settings.host : defaults.host;
+portInput.value = settings.port !== undefined ? settings.port : String(defaults.port);
+if (defaults.locked) {
+  // the server connects only to its own host: show it, not editable
+  hostInput.value = defaults.host;
+  portInput.value = String(defaults.port);
+  hostInput.disabled = portInput.disabled = true;
+  hostInput.title = portInput.title = 'This server is locked to this host';
+}
+hostInput.addEventListener('change', () => saveSetting('host', hostInput.value.trim()));
+portInput.addEventListener('change', () => saveSetting('port', portInput.value.trim()));
+
+// The 3270 model (screen size) the terminal announces to the host is set
+// in the terminal's own Setup, as on a real IBM 3483; the toolbar only
+// shows it (from the server's screen messages): 2 = 24x80, 3 = 32x80,
+// 4 = 43x80, 5 = 27x132.
+const MODEL_SIZES = { 2: '24\u00d780', 3: '32\u00d780', 4: '43\u00d780', 5: '27\u00d7132' };
+const modelLabel = document.getElementById('model-label');
+
+// The terminal to switch on (IBM 3483 or IBM 3472), kept in the settings.
+// Choosing another one while the terminal is on switches to it (a new
+// power-on of that terminal).
+const terminalSelect = document.getElementById('terminal-select');
+if (settings.terminal && [...terminalSelect.options].some((o) => o.value === settings.terminal)) {
+  terminalSelect.value = settings.terminal;
+}
+terminalSelect.addEventListener('change', () => {
+  saveSetting('terminal', terminalSelect.value);
+  if (poweredOn) powerOn();
+});
+function showModel(model) {
+  if (MODEL_SIZES[model]) modelLabel.textContent = model + ' (' + MODEL_SIZES[model] + ')';
+}
+
+// atlases[font][color] is a canvas with all 256 glyphs side by side
+let atlases = null;
+let ws = null;
+
+function b64(s) {
+  const bin = atob(s);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+// buildAtlas renders one font of the font RAM in one colour: glyph c
+// occupies x = c*16 .. c*16+15. Pixel row r of glyph c is the left byte at
+// base+c*32+r and the right byte at base+0x2000+c*32+r, bit 7 leftmost.
+function buildAtlas(font, base, rgb) {
+  const a = document.createElement('canvas');
+  a.width = 256 * GLYPH_W;
+  a.height = FONT_ROWS;
+  const g = a.getContext('2d');
+  const img = g.createImageData(a.width, a.height);
+  for (let c = 0; c < 256; c++) {
+    for (let r = 0; r < FONT_ROWS; r++) {
+      const bits = (font[base + c * 32 + r] << 8) | font[base + FONT_RIGHT + c * 32 + r];
+      for (let x = 0; x < GLYPH_W; x++) {
+        if (bits & (0x8000 >> x)) {
+          const p = (r * a.width + c * GLYPH_W + x) * 4;
+          img.data[p] = rgb[0];
+          img.data[p + 1] = rgb[1];
+          img.data[p + 2] = rgb[2];
+          img.data[p + 3] = 255;
+        }
+      }
+    }
+  }
+  g.putImageData(img, 0, 0);
+  return a;
+}
+
+let lastFont = null; // the font RAM, kept to rebuild atlases on colour change
+
+// palette: the terminal's 16 colours [r, g, b] from the server; index
+// 0 black, 1 red, 2 green, 3 yellow, 4 blue, 5 pink, 6 turquoise, 7 white
+let palette = [[0, 0, 0], [252, 24, 24], [24, 216, 24], [252, 228, 24],
+  [112, 192, 220], [252, 180, 224], [84, 252, 216], [252, 252, 228]];
+let lastPaletteKey = '';
+
+// displayCorrection adjusts some of the terminal's colours for a modern
+// screen, on request (the palette registers stay as the firmware sets
+// them, so the Setup palette editor still works):
+//   - blue is lifted (the ROM's 38 18 FC is too dark on an LCD);
+//   - turquoise loses most of its red (B4 E0 FC reads as near-white);
+//   - green is a darker, vivid green (the ROM's C0 DC 70 is the pale
+//     yellow-green of a 3279), scaled by the palette's own green level;
+//   - yellow is a warmer, proper yellow (the ROM's FC D8 54 looks
+//     greenish), scaled by the palette's own red level.
+function displayCorrection(ci, rgb) {
+  if (ci === 1) return rgb.map((v) => Math.round(v + (255 - v) * 0.35));
+  if (ci === 5) return [Math.round(rgb[0] * 0.3), rgb[1], rgb[2]];
+  if (ci === 4) {
+    const k = rgb[1] / 0xDF;
+    return [Math.round(0x28 * k), Math.round(0xC0 * k), Math.round(0x3C * k)];
+  }
+  if (ci === 6) {
+    const k = rgb[0] / 0xFF;
+    return [Math.round(0xFF * k), Math.round(0xD2 * k), Math.round(0x14 * k)];
+  }
+  return rgb;
+}
+
+// colourOf returns the RGB of palette index ci in the chosen text colour.
+function colourOf(ci) {
+  if (colorSelect.value === 'colour') return displayCorrection(ci, palette[ci] || palette[7]);
+  if (ci === 0) return COLORS.black;
+  return [1, 3, 5, 7].includes(ci) ? COLORS.high : COLORS.normal;
+}
+
+// buildAtlases renders both fonts in the eight colours a cell can have.
+function buildAtlases(font) {
+  lastFont = font;
+  atlases = [0, FONT2].map((base) => {
+    const set = [];
+    for (let ci = 0; ci < 8; ci++) set.push(buildAtlas(font, base, colourOf(ci)));
+    return set;
+  });
+}
+
+function rgbCSS(c) { return 'rgb(' + c[0] + ',' + c[1] + ',' + c[2] + ')'; }
+
+// Cells are 3 bytes: character (glyph index), attribute, flags. The
+// attribute's bit 0 selects the second font (graphics, logo blocks) and
+// bits 3-5 the colour (PROVISIONAL: the 3483's attribute layout is not
+// fully known yet). Flags: bit 0 field attribute position, bit 1
+// non-display; both are drawn blank.
+function cellColour(attr) { return (attr >> 3) & 7; }
+
+// Fill colour of the copy-selection highlight.
+const SEL_FILL = 'rgba(119,255,153,0.35)';
+
+// selCellHasText tells whether the cell at byte offset i is part of the
+// text a selection highlights: a printable character (0x00, 0x10 and
+// 0x40 are blanks), or any non-display cell, whose
+// content is hidden but still part of an input field.
+function selCellHasText(cells, i, statusRow) {
+  if (cells[i + 2] & 2) return true; // non-display: still part of a field
+  if (cells[i + 2] & 1) return false;
+  return cells[i] !== 0x00 && cells[i] !== 0x10 && cells[i] !== 0x40;
+}
+
+let lastScreen = null;
+let blinkOn = true;
+let cursor = { row: 0, col: 0, on: false };
+
+function drawScreen(rows, cols, cells) {
+  lastScreen = { rows: rows, cols: cols, cells: cells };
+  setCanvasSize(cols, rows);
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  if (!atlases) return;
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const i = (r * cols + c) * 3;
+      const code = cells[i];
+      const attr = cells[i + 1];
+      const x = c * cellW;
+      const y = r * cellH;
+      if (cells[i + 2] & 3) continue; // field attribute or non-display
+      // highlighting, attribute bits 7-6 (as the control unit writes the
+      // EAB): 01 blink, 10 reverse, 11 underscore
+      const hl = attr >> 6;
+      const ci = cellColour(attr);
+      if (hl === 2) {
+        ctx.fillStyle = rgbCSS(colourOf(ci));
+        ctx.fillRect(x, y, cellW, cellH);
+      }
+      if (!(hl === 1 && !blinkOn)) {
+        const atlas = atlases[attr & 1][hl === 2 ? 0 : ci];
+        ctx.drawImage(atlas, code * GLYPH_W, 0, cellW, cellH, x, y, cellW, cellH);
+      }
+      if (hl === 3) {
+        ctx.fillStyle = rgbCSS(colourOf(ci));
+        ctx.fillRect(x, y + cellH - 2, cellW, 1);
+      }
+    }
+  }
+  // a line separates the operator information area (last row) from the
+  // screen, as on a real 3270 display, in blue like the status line
+  ctx.fillStyle = rgbCSS(colourOf(1));
+  ctx.fillRect(0, (rows - 1) * cellH, cols * cellW, 1);
+  // mouse selection (copy): translucent highlight over the cells of the
+  // rectangle that hold text. Blank cells stay unmarked, so empty screen
+  // areas do not light up. Non-display cells (password fields) are marked
+  // even when blank: they are fields the user may be selecting.
+  if (sel) {
+    const b = selBounds();
+    ctx.fillStyle = SEL_FILL;
+    for (let r = b.r0; r <= b.r1; r++) {
+      // join neighbouring text cells into one rectangle per run: a single
+      // fill per run avoids faint seams between translucent cells
+      let runStart = -1;
+      for (let c = b.c0; c <= b.c1 + 1; c++) {
+        const on = c <= b.c1 && selCellHasText(cells, (r * cols + c) * 3, r === rows - 1);
+        if (on && runStart < 0) runStart = c;
+        if (!on && runStart >= 0) {
+          ctx.fillRect(runStart * cellW, r * cellH, (c - runStart) * cellW, cellH);
+          runStart = -1;
+        }
+      }
+    }
+  }
+  // cursor, as the terminal's Setup defines it (the firmware sets the
+  // video registers): a reverse block over the cell, or an underline on
+  // its scan lines; blinking only when Setup asks for it
+  if (cursor.on && (blinkOn || !cursor.blink) && cursor.row < rows && cursor.col < cols) {
+    const cx = cursor.col * cellW, cy = cursor.row * cellH;
+    if (cursor.block) {
+      ctx.globalCompositeOperation = 'difference'; // reverse the cell
+      ctx.fillStyle = rgbCSS(colourOf(7));
+      ctx.fillRect(cx, cy, cellW, cellH);
+      ctx.globalCompositeOperation = 'source-over';
+    } else {
+      let top = cursor.top, bot = cursor.bot;
+      if (!(bot >= top && bot < cellH)) { top = cellH - 2; bot = cellH - 1; }
+      ctx.fillStyle = rgbCSS(colourOf(7));
+      ctx.fillRect(cx, cy + top, cellW, bot - top + 1);
+    }
+  }
+}
+
+// Blink phase for blinking attributes and the cursor.
+setInterval(() => {
+  blinkOn = !blinkOn;
+  if (lastScreen) drawScreen(lastScreen.rows, lastScreen.cols, lastScreen.cells);
+}, 500);
+
+// fitCanvas shows the terminal with the proportions of its real screen:
+// the 3483 has a 4:3 CRT, whatever its raster (80 or 132 columns,
+// 24/27/43 rows), so the canvas is drawn into the largest 4:3 box that
+// fits below the toolbar, growing and shrinking with the window. Pixels
+// become non-square, as they were on the CRT.
+const SCREEN_ASPECT = 4 / 3;
+const wrap = document.getElementById('screen-wrap');
+function fitCanvas() {
+  const pad = 16;
+  // measure the space left between toolbar and status bar, not the
+  // canvas itself (which would grow the area it is measured in)
+  const toolbarH = document.getElementById('toolbar').offsetHeight;
+  const statusH = document.getElementById('statusbar').offsetHeight;
+  const w = Math.max(0, wrap.clientWidth - pad);
+  const h = Math.max(0, Math.min(wrap.clientHeight, window.innerHeight - toolbarH - statusH) - pad);
+  // the zoom scales the whole 4:3 box, so the aspect ratio (and with it
+  // the shape of the characters) stays the same at every zoom level
+  const boxW = Math.min(w, h * SCREEN_ASPECT) * zoom;
+  canvas.style.width = Math.floor(boxW) + 'px';
+  canvas.style.height = Math.floor(boxW / SCREEN_ASPECT) + 'px';
+}
+window.addEventListener('resize', fitCanvas);
+
+// Zoom: a factor on the window-filling size (100%). Below 100% the screen
+// sits smaller in the middle of the window; above it #screen-wrap scrolls.
+// Kept in steps of 10% between 50% and 200%, remembered across visits.
+const ZOOM_MIN = 0.5, ZOOM_MAX = 2, ZOOM_STEP = 0.1;
+const zoomResetBtn = document.getElementById('btn-zoom-reset');
+let zoom = 1;
+function setZoom(z) {
+  // round to whole steps so repeated +/- never drift (0.1 is inexact)
+  z = Math.round(z / ZOOM_STEP) * ZOOM_STEP;
+  zoom = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, z));
+  zoomResetBtn.textContent = Math.round(zoom * 100) + '%';
+  fitCanvas();
+}
+document.getElementById('btn-zoom-in').onclick = () => { setZoom(zoom + ZOOM_STEP); saveSetting('zoom', zoom); canvas.focus(); };
+document.getElementById('btn-zoom-out').onclick = () => { setZoom(zoom - ZOOM_STEP); saveSetting('zoom', zoom); canvas.focus(); };
+zoomResetBtn.onclick = () => { setZoom(1); saveSetting('zoom', zoom); canvas.focus(); };
+setZoom(typeof settings.zoom === 'number' ? settings.zoom : 1);
+
+function setCanvasSize(cols, rows) {
+  if (canvas.width !== cols * cellW || canvas.height !== rows * cellH) {
+    canvas.width = cols * cellW;
+    canvas.height = rows * cellH;
+    fitCanvas();
+  }
+}
+
+// Before power-on show a blank 80x25 screen (24 rows + status row) at the
+// terminal's real proportions, with a hint.
+function drawPoweredOff() {
+  setCanvasSize(80, 25);
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  // the hint is a dim version of the chosen text colour (close to the
+  // old fixed #1a6b2a for IBM green), so a colour change in Settings
+  // shows even while the terminal is off
+  ctx.fillStyle = rgbCSS(COLORS.normal.map((v) => Math.round(v * 0.55)));
+  ctx.font = '28px monospace';
+  ctx.textAlign = 'center';
+  ctx.fillText(poweredOn ? '' : 'Powered off', canvas.width / 2, canvas.height / 2);
+}
+
+function open() {
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  ws = new WebSocket(proto + '//' + location.host + '/ws');
+  ws.onmessage = (ev) => {
+    const m = JSON.parse(ev.data);
+    if (m.type === 'font') buildAtlases(b64(m.font));
+    else if (m.type === 'screen') {
+      if (m.cellh) cellH = m.cellh;
+      if (m.cellw) cellW = m.cellw;
+      if (m.palette && m.palette.length === 16) {
+        const key = m.palette.join(',');
+        if (key !== lastPaletteKey) {
+          lastPaletteKey = key;
+          palette = m.palette;
+          if (lastFont) buildAtlases(lastFont);
+        }
+      }
+      if (m.model) showModel(m.model);
+      cursor = { row: m.currow, col: m.curcol, on: m.curon, block: !!m.curblock,
+        blink: !!m.curblink, top: m.curtop || 0, bot: m.curbot || 0 };
+      if (m.lines) screenLines = m.lines;
+      drawScreen(m.rows, m.cols, b64(m.cells));
+      const post = m.post || 0;
+      if (post === 0xAA) postPassed();
+      statusLED.textContent = post === 0xAA ? '' :
+        'POST ' + post.toString(16).toUpperCase().padStart(2, '0');
+    } else if (m.type === 'sound') {
+      playSound(m);
+    } else if (m.type === 'traffic') {
+      // bytes to / from the host, shown as nnnnKB TX / NNNNNKB RX
+      const kb = (n) => Math.floor(n / 1024) + 'KB';
+      document.getElementById('status-traffic').textContent =
+        kb(m.tx) + ' TX / ' + kb(m.rx) + ' RX';
+    } else if (m.type === 'status') {
+      statusText.textContent = m.text;
+      if (m.text.endsWith('powered on')) setPowered(true);
+      if (m.text.endsWith('not emulated yet')) setPowered(false);
+      if (m.text.startsWith('Connecting to')) {
+        document.getElementById('status-traffic').textContent = '0KB TX / 0KB RX';
+      }
+      if (m.text.startsWith('Connected to')) setHostConnected(true);
+      if (m.text.startsWith('Disconnected') || m.text.startsWith('Host session ended') ||
+          m.text.startsWith('Cannot connect') || m.text === 'Powered off') {
+        setHostConnected(false);
+      }
+    }
+  };
+  // The terminal starts powered off; the user switches it on.
+  ws.onclose = () => { statusText.textContent = 'Disconnected from server'; };
+}
+
+function send(m) {
+  if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(m));
+}
+
+// Power switch. The terminal starts powered off; the button switches it
+// on and off. The state follows the server's status messages.
+const powerBtn = document.getElementById('btn-power');
+let poweredOn = false;
+
+function setPowered(on) {
+  poweredOn = on;
+  if (!on) connectAfterPOST = false;
+  if (!on) toneOff();
+  // SETUP (status bar) is only offered while the terminal is on
+  document.getElementById('setup-link').style.display = on ? '' : 'none';
+  document.getElementById('print-link').style.display = on ? '' : 'none';
+  powerBtn.innerHTML = on ? '&#x23FB; Power off' : '&#x23FB; Power on';
+  powerBtn.className = on ? 'power-on' : 'power-off';
+  if (!on) {
+    lastScreen = null; // stop blink redraws of the old screen
+    drawPoweredOff();
+  }
+}
+
+function powerOn() {
+  send({ type: 'power', terminal: terminalSelect.value, codepage: codepageSelect.value });
+  canvas.focus();
+}
+
+powerBtn.onclick = () => {
+  if (poweredOn) {
+    send({ type: 'poweroff' });
+    setPowered(false);
+  } else {
+    powerOn();
+  }
+};
+
+// Connect / Disconnect: the button follows the host session state, which
+// the server reports in status messages.
+const connectBtn = document.getElementById('btn-connect');
+let hostConnected = false;
+function setHostConnected(on) {
+  hostConnected = on;
+  connectBtn.textContent = on ? 'Disconnect' : 'Connect';
+  connectBtn.className = on ? 'disconnect' : ''; // red while connected, as in web5250
+}
+connectBtn.onclick = () => {
+  if (hostConnected) {
+    send({ type: 'disconnect' });
+    return;
+  }
+  // remember the last host used, even if typed without leaving the field
+  // (not the host a locked server imposes)
+  if (!defaults.locked) {
+    saveSetting('host', hostInput.value.trim());
+    saveSetting('port', portInput.value.trim());
+  }
+  if (!poweredOn) {
+    // a terminal that is off goes through a normal power-on first: POST,
+    // then the IBM logo; the connection follows once POST has passed
+    connectAfterPOST = true;
+    statusText.textContent = 'Powering on; connecting after the self-test';
+    powerOn();
+    return;
+  }
+  sendConnect();
+};
+
+// connectAfterPOST: Connect was pressed while the terminal was off; it
+// connects when the terminal reports POST passed (code AA), after the
+// logo has been shown for a moment.
+let connectAfterPOST = false;
+const LOGO_SHOW_MS = 1500;
+
+function sendConnect() {
+  send({
+    type: 'connect',
+    host: hostInput.value,
+    port: portInput.value,
+    codepage: codepageSelect.value,
+  });
+}
+
+function postPassed() {
+  if (!connectAfterPOST) return;
+  connectAfterPOST = false;
+  setTimeout(() => { if (poweredOn) sendConnect(); }, LOGO_SHOW_MS);
+}
+
+// ── Copy and paste ──────────────────────────────────────────────────
+//
+// Drag with the mouse over the screen to select a rectangle; Cmd+C
+// (macOS) or Ctrl+C copies its text. Cmd/Ctrl+V types the clipboard text
+// through the emulated keyboard (the terminal and the 3270 control unit
+// apply their usual field rules); a plain click clears the selection.
+
+const IS_MAC = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent || '');
+let sel = null;          // {a: {r, c}, b: {r, c}} in screen cells
+let selecting = false;
+let screenLines = [];    // displayed text per row, from the server
+
+function selBounds() {
+  return {
+    r0: Math.min(sel.a.r, sel.b.r), r1: Math.max(sel.a.r, sel.b.r),
+    c0: Math.min(sel.a.c, sel.b.c), c1: Math.max(sel.a.c, sel.b.c),
+  };
+}
+
+// cellAt maps a mouse position to a screen cell (the canvas is scaled by
+// CSS, so positions are converted through its on-screen size).
+function cellAt(ev) {
+  if (!lastScreen) return null;
+  const rect = canvas.getBoundingClientRect();
+  const c = Math.floor((ev.clientX - rect.left) / rect.width * lastScreen.cols);
+  const r = Math.floor((ev.clientY - rect.top) / rect.height * lastScreen.rows);
+  return {
+    r: Math.max(0, Math.min(lastScreen.rows - 1, r)),
+    c: Math.max(0, Math.min(lastScreen.cols - 1, c)),
+  };
+}
+
+function redraw() {
+  if (lastScreen) drawScreen(lastScreen.rows, lastScreen.cols, lastScreen.cells);
+}
+
+// downAt is where the mouse button went down, to tell a click (moves the
+// cursor) from a drag (selects for copying): a hand that drifts a few
+// pixels over a cell edge still clicks.
+let downAt = null;
+const CLICK_SLOP_PX = 5;
+
+// The click that brings the window (or the screen) into focus only
+// focuses: it must not move the cursor, or the cursor would land wherever
+// the mouse happened to be (typing then fails with 0005). focusClick is
+// set when the window loses the focus and cleared shortly after it comes
+// back, so a window focused from the keyboard (Cmd+Tab) does not swallow
+// a later, deliberate click.
+let focusClick = !document.hasFocus();
+let focusTimer = null;
+window.addEventListener('blur', () => {
+  clearTimeout(focusTimer); // a pending clear belongs to the old focus
+  focusClick = true;
+});
+window.addEventListener('focus', () => {
+  clearTimeout(focusTimer);
+  focusTimer = setTimeout(() => { focusClick = false; }, 300);
+});
+let clickFocuses = false; // the current mousedown was a focus click
+
+canvas.addEventListener('mousedown', (ev) => {
+  if (ev.button !== 0) return;
+  clickFocuses = focusClick || document.activeElement !== canvas;
+  focusClick = false;
+  const cell = cellAt(ev);
+  if (!cell) return;
+  downAt = { x: ev.clientX, y: ev.clientY };
+  sel = { a: cell, b: cell };
+  selecting = true;
+  canvas.focus();
+  redraw();
+});
+canvas.addEventListener('mousemove', (ev) => {
+  if (!selecting) return;
+  const cell = cellAt(ev);
+  if (cell) {
+    sel.b = cell;
+    redraw();
+  }
+});
+window.addEventListener('mouseup', (ev) => {
+  if (!selecting) return;
+  selecting = false;
+  const still = downAt && Math.hypot(ev.clientX - downAt.x, ev.clientY - downAt.y) < CLICK_SLOP_PX;
+  if (sel && (still || (sel.a.r === sel.b.r && sel.a.c === sel.b.c))) {
+    // a click (no drag): move the cursor there, except on the status
+    // row and for the click that only focused the screen
+    if (hostConnected && lastScreen && sel.a.r < lastScreen.rows - 1 && !clickFocuses) {
+      send({ type: 'cursor', row: sel.a.r, col: sel.a.c });
+    }
+    sel = null;
+  }
+  redraw();
+});
+
+function selectionText() {
+  const b = selBounds();
+  const out = [];
+  for (let r = b.r0; r <= b.r1; r++) {
+    const line = screenLines[r] || '';
+    out.push(line.slice(b.c0, b.c1 + 1).replace(/\s+$/, ''));
+  }
+  return out.join('\n');
+}
+
+function copySelection() {
+  const text = selectionText();
+  if (navigator.clipboard && window.isSecureContext) {
+    navigator.clipboard.writeText(text).catch(() => copyFallback(text));
+  } else {
+    copyFallback(text);
+  }
+  statusText.textContent = 'Copied ' + text.length + ' characters';
+}
+
+// copyFallback copies through a temporary text area, for pages served
+// over plain HTTP where the clipboard API is not available.
+function copyFallback(text) {
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.style.position = 'fixed';
+  ta.style.opacity = '0';
+  document.body.appendChild(ta);
+  ta.select();
+  try { document.execCommand('copy'); } catch (e) { /* nothing more to try */ }
+  document.body.removeChild(ta);
+  canvas.focus();
+}
+
+// The terminal types at most this many characters of one paste (the
+// server drops the rest, emu.MaxPasteChars); cutting here also keeps the
+// message well under the server's WebSocket message limit.
+const MAX_PASTE = 8192;
+
+function pasteText(text) {
+  if (!text || !poweredOn) return;
+  const chars = Array.from(text);
+  let note = '';
+  if (chars.length > MAX_PASTE) {
+    text = chars.slice(0, MAX_PASTE).join('');
+    note = ' (cut from ' + chars.length + ')';
+  }
+  send({ type: 'paste', text: text });
+  statusText.textContent = 'Pasting ' + Array.from(text).length + ' characters' + note;
+}
+
+// Paste without asking for clipboard permission: reading the clipboard
+// through navigator.clipboard makes Chrome/Brave show a "Share
+// clipboard?" prompt. Instead, Cmd/Ctrl+V moves the focus to an invisible
+// text box; the browser pastes into it as for any text field (no
+// prompt), the paste event hands over the text, and the focus returns to
+// the screen.
+const pasteSink = document.createElement('textarea');
+pasteSink.style.position = 'fixed';
+pasteSink.style.left = '-10000px';
+pasteSink.style.top = '0';
+pasteSink.style.opacity = '0';
+pasteSink.tabIndex = -1;
+document.body.appendChild(pasteSink);
+
+function armPaste() {
+  pasteSink.value = '';
+  pasteSink.focus();
+}
+
+pasteSink.addEventListener('paste', (ev) => {
+  ev.preventDefault();
+  // the focus moves back to the screen below, so the document handler
+  // would see the screen focused and paste the text a second time
+  ev.stopPropagation();
+  pasteText(ev.clipboardData ? ev.clipboardData.getData('text/plain') : '');
+  canvas.focus();
+});
+// back to the screen also when nothing was pasted (empty clipboard)
+pasteSink.addEventListener('keyup', () => canvas.focus());
+
+// a browser that delivers the paste event to the focused screen itself
+document.addEventListener('paste', (ev) => {
+  if (document.activeElement !== canvas) return; // e.g. the host field
+  ev.preventDefault();
+  pasteText(ev.clipboardData ? ev.clipboardData.getData('text/plain') : '');
+});
+
+// ── Keyboard mapping (ported from web5250) ─────────────────────────
+//
+// A PC key combination can be mapped to a function of the terminal's IBM
+// 122-key keyboard (Reset, PF13, Field Exit, ...); pressing it presses
+// that terminal key. Every other key types as the key in the same
+// position. Ctrl, Alt and Meta are only shortcut modifiers here: on the
+// 122-key keyboard the key in the PC's left-Ctrl position is Reset.
+
+// Default mapping of PC keys to 3270 functions (as in x3270 and most
+// 3270 emulators).
+const DEFAULT_KEYMAP = {
+  'Enter': 'Enter',
+  'F1': 'PF1', 'F2': 'PF2', 'F3': 'PF3', 'F4': 'PF4', 'F5': 'PF5',
+  'F6': 'PF6', 'F7': 'PF7', 'F8': 'PF8', 'F9': 'PF9', 'F10': 'PF10',
+  'F11': 'PF11', 'F12': 'PF12',
+  'Shift+F1': 'PF13', 'Shift+F2': 'PF14', 'Shift+F3': 'PF15',
+  'Shift+F4': 'PF16', 'Shift+F5': 'PF17', 'Shift+F6': 'PF18',
+  'Shift+F7': 'PF19', 'Shift+F8': 'PF20', 'Shift+F9': 'PF21',
+  'Shift+F10': 'PF22', 'Shift+F11': 'PF23', 'Shift+F12': 'PF24',
+  'PageUp': 'PF7',
+  'PageDown': 'PF8',
+  'Escape': 'Reset',
+  'Pause': 'Attn',
+  'Shift+Escape': 'Clear',
+  'Ctrl+1': 'PA1', 'Ctrl+2': 'PA2', 'Ctrl+3': 'PA3',
+  'Ctrl+p': 'Print',
+  'Ctrl+s': 'SysReq',
+  'Ctrl+d': 'Dup',
+  'Ctrl+f': 'FieldMark',
+  'Ctrl+e': 'EraseEOF',
+  'End': 'EraseEOF',
+  'RightAlt': 'Enter',
+  'Home': 'Home',
+  'Insert': 'Insert',
+  'Delete': 'Delete',
+  'Shift+Tab': 'BackTab',
+  'Ctrl+Backspace': 'ErInp',
+  'Ctrl+Enter': 'NewLine',
+};
+
+// Every 3270 function that can be mapped to a PC key.
+const ALL_FUNCTIONS = [
+  'Enter', 'NewLine', 'Print',
+  'PF1', 'PF2', 'PF3', 'PF4', 'PF5', 'PF6', 'PF7', 'PF8', 'PF9', 'PF10', 'PF11', 'PF12',
+  'PF13', 'PF14', 'PF15', 'PF16', 'PF17', 'PF18', 'PF19', 'PF20', 'PF21', 'PF22', 'PF23', 'PF24',
+  'PA1', 'PA2', 'PA3', 'Clear', 'SysReq', 'Attn',
+  'Reset', 'EraseEOF', 'ErInp', 'Dup', 'FieldMark',
+  'Home', 'Insert', 'Delete', 'BackTab', 'Setup',
+];
+
+// Functions whose key on the terminal keyboard is not confirmed yet.
+const NOT_YET_KNOWN = new Set([]);
+
+const FUNCTION_DESCRIPTIONS = {
+  'Enter': 'Enter - send the screen to the host',
+  'NewLine': 'New Line - first input field on the next line',
+  'Print': 'Print - local copy of the screen (the computer\'s print dialog)',
+  'PA1': 'Program Attention 1', 'PA2': 'Program Attention 2',
+  'PA3': 'Program Attention 3',
+  'Clear': 'Clear the screen (and tell the host)',
+  'SysReq': 'System Request',
+  'Attn': 'Attention',
+  'Reset': 'Reset - unlock the keyboard after an input error',
+  'EraseEOF': 'Erase to end of field',
+  'ErInp': 'Erase Input - clear all input fields',
+  'Dup': 'Duplicate field',
+  'FieldMark': 'Field Mark',
+  'Home': 'Home - first input field on the screen',
+  'Insert': 'Toggle Insert mode',
+  'Delete': 'Delete character',
+  'BackTab': 'Back Tab - previous input field',
+  'Setup': 'Setup - the terminal setup menu (also: click SETUP below the screen)',
+};
+
+const KEYMAP_STORE = 'webibm3483-keymap';
+let keymap = {};
+
+function loadKeymap() {
+  try {
+    const saved = readStore(KEYMAP_COOKIE, KEYMAP_STORE);
+    keymap = saved ? JSON.parse(saved) : Object.assign({}, DEFAULT_KEYMAP);
+  } catch (e) {
+    keymap = Object.assign({}, DEFAULT_KEYMAP);
+  }
+}
+
+function saveKeymap() {
+  writeStore(KEYMAP_COOKIE, KEYMAP_STORE, JSON.stringify(keymap));
+}
+
+// getKeyId names a key combination like web5250 does ("Ctrl+Shift+F3").
+function getKeyId(e) {
+  if (e.code === 'AltRight') return 'RightAlt';
+  if (e.code === 'MetaRight') return 'RightMeta';
+  if (['Control', 'Shift', 'Alt', 'Meta'].includes(e.key)) return null;
+  const parts = [];
+  if (e.ctrlKey) parts.push('Ctrl');
+  if (e.shiftKey) parts.push('Shift');
+  if (e.altKey) parts.push('Alt');
+  if (e.metaKey) parts.push('Meta');
+  let keyName = e.key;
+  if (/^F([1-9]|1[0-9]|2[0-4])$/.test(e.code)) keyName = e.code;
+  parts.push(keyName);
+  return parts.join('+');
+}
+
+// Physical Shift keys that are currently down on the terminal keyboard;
+// a mapped function is sent without them (Shift+F1 is PF13, not
+// Shift+PF1), and they are pressed again afterwards.
+const heldShift = new Set();
+// Function currently held down for each PC key (e.code), for the release.
+const activeFn = {};
+
+function sendKey(code, down) { send({ type: 'key', code: code, down: down }); }
+
+function onKey(ev, down) {
+  if (ev.code === 'F5' && ev.ctrlKey) return; // keep a browser reload key
+  // Copy and paste use the platform's usual shortcut: Cmd on macOS,
+  // Ctrl on Linux and Windows.
+  const mod = IS_MAC ? ev.metaKey : ev.ctrlKey;
+  const k = (ev.key || '').toLowerCase();
+  if (mod && k === 'c' && sel) {
+    ev.preventDefault();
+    if (down) copySelection();
+    return;
+  }
+  if (mod && k === 'v') {
+    // no preventDefault: the browser's own paste goes to the paste box
+    if (down) armPaste();
+    return;
+  }
+  ev.preventDefault();
+  if (down) {
+    const fn = keymap[getKeyId(ev)];
+    if (fn === 'Print') {
+      printScreen(); // local copy: the computer's print dialog
+      return;
+    }
+    if (fn) {
+      for (const s of heldShift) sendKey(s, false);
+      activeFn[ev.code] = fn;
+      // Auto-repeat arrives as repeated make codes, as from a typematic
+      // keyboard
+      sendKey('fn:' + fn, true);
+      return;
+    }
+  } else if (activeFn[ev.code]) {
+    sendKey('fn:' + activeFn[ev.code], false);
+    delete activeFn[ev.code];
+    for (const s of heldShift) sendKey(s, true);
+    return;
+  }
+  if (ev.ctrlKey || ev.altKey || ev.metaKey) return; // unmapped shortcut
+  if (ev.code === 'CapsLock' && IS_MAC) {
+    // macOS reports Caps Lock as keydown when it turns on and keyup when
+    // it turns off; the terminal toggles on each press, so every event
+    // is one press and release of the key
+    sendKey('CapsLock', true);
+    setTimeout(() => sendKey('CapsLock', false), 50);
+    return;
+  }
+  if (ev.code === 'ShiftLeft' || ev.code === 'ShiftRight') {
+    if (down) heldShift.add(ev.code); else heldShift.delete(ev.code);
+  }
+  if (down) heldKeys.add(ev.code); else heldKeys.delete(ev.code);
+  sendKey(ev.code, down);
+}
+
+// Keys still down when the screen loses the focus (switching windows)
+// never get their keyup: release them, or a non-repeating key (Enter,
+// Field Exit, Reset) would stay "held" and ignore every later press.
+const heldKeys = new Set();
+function releaseAll() {
+  for (const code of Object.keys(activeFn)) {
+    sendKey('fn:' + activeFn[code], false);
+    delete activeFn[code];
+  }
+  for (const code of heldKeys) sendKey(code, false);
+  heldKeys.clear();
+  heldShift.clear();
+}
+canvas.addEventListener('blur', releaseAll);
+window.addEventListener('blur', releaseAll);
+canvas.addEventListener('keydown', (ev) => { if (!listeningFor) onKey(ev, true); });
+canvas.addEventListener('keyup', (ev) => { if (!listeningFor) onKey(ev, false); });
+
+// Keys pressed while the focus is elsewhere on the page (a toolbar or
+// status-bar button after a click, the page itself) also belong to the
+// terminal: otherwise Tab would move the browser's focus instead of
+// moving to the next input field. Text fields (host, port, settings) and
+// the open Settings dialog keep their keys.
+function typingInForm(el) {
+  if (!el) return false;
+  const tag = el.tagName;
+  return tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || el.isContentEditable;
+}
+for (const [type, down] of [['keydown', true], ['keyup', false]]) {
+  document.addEventListener(type, (ev) => {
+    if (ev.target === canvas || listeningFor || overlay.classList.contains('visible')) return;
+    if (typingInForm(ev.target)) return;
+    if (!poweredOn) return;
+    canvas.focus();
+    onKey(ev, down);
+  });
+}
+canvas.addEventListener('click', () => canvas.focus());
+
+// ── Settings dialog ────────────────────────────────────────────────
+
+let listeningFor = null; // function whose key is being captured
+const overlay = document.getElementById('modal-overlay');
+
+function keyFor(fn) {
+  for (const [k, v] of Object.entries(keymap)) if (v === fn) return k;
+  return '(unassigned)';
+}
+
+function openSettings() {
+  const list = document.getElementById('keymap-list');
+  list.innerHTML = '';
+  for (const fn of ALL_FUNCTIONS) {
+    const row = document.createElement('div');
+    row.className = 'keymap-row';
+    const label = document.createElement('span');
+    label.className = 'keymap-fn';
+    const nameEl = document.createElement('span');
+    nameEl.textContent = fn;
+    label.appendChild(nameEl);
+    let desc = FUNCTION_DESCRIPTIONS[fn] || '';
+    if (NOT_YET_KNOWN.has(fn)) desc += ' (terminal key not identified yet)';
+    if (desc) {
+      const d = document.createElement('span');
+      d.className = 'keymap-fn-desc';
+      d.textContent = desc;
+      label.appendChild(d);
+    }
+    const keyBtn = document.createElement('span');
+    keyBtn.className = 'keymap-key';
+    keyBtn.textContent = keyFor(fn);
+    keyBtn.dataset.fn = fn;
+    const cancelBtn = document.createElement('button');
+    cancelBtn.className = 'keymap-cancel';
+    cancelBtn.textContent = 'Cancel';
+    cancelBtn.style.display = 'none';
+    cancelBtn.onclick = (evt) => {
+      evt.stopPropagation();
+      keyBtn.className = 'keymap-key';
+      keyBtn.textContent = keyFor(fn);
+      cancelBtn.style.display = 'none';
+      listeningFor = null;
+    };
+    keyBtn.onclick = () => {
+      list.querySelectorAll('.listening').forEach((p) => {
+        p.className = 'keymap-key';
+        p.textContent = keyFor(p.dataset.fn);
+      });
+      list.querySelectorAll('.keymap-cancel').forEach((b) => { b.style.display = 'none'; });
+      listeningFor = fn;
+      keyBtn.className = 'keymap-key listening';
+      keyBtn.textContent = 'Press a key...';
+      cancelBtn.style.display = 'inline-block';
+    };
+    row.appendChild(label);
+    row.appendChild(cancelBtn);
+    row.appendChild(keyBtn);
+    list.appendChild(row);
+  }
+  overlay.className = 'visible';
+}
+
+function closeSettings() {
+  overlay.className = '';
+  listeningFor = null;
+  canvas.focus();
+}
+
+document.getElementById('btn-settings').onclick = openSettings;
+document.getElementById('btn-settings-close').onclick = closeSettings;
+document.getElementById('btn-settings-done').onclick = closeSettings;
+document.getElementById('btn-keymap-reset').onclick = () => {
+  keymap = Object.assign({}, DEFAULT_KEYMAP);
+  saveKeymap();
+  openSettings();
+};
+
+// While the dialog is open: capture a key for the selected function, or
+// close the dialog with Escape when nothing is being captured.
+document.addEventListener('keydown', (e) => {
+  if (!overlay.classList.contains('visible')) return;
+  if (e.key === 'Escape' && !listeningFor) {
+    e.preventDefault();
+    closeSettings();
+    return;
+  }
+  if (!listeningFor) return;
+  e.preventDefault();
+  e.stopPropagation();
+  const keyId = getKeyId(e);
+  if (!keyId) return;
+  for (const [k, v] of Object.entries(keymap)) if (v === listeningFor) delete keymap[k];
+  keymap[keyId] = listeningFor;
+  saveKeymap();
+  const btn = document.querySelector('[data-fn="' + listeningFor + '"]');
+  if (btn) {
+    btn.className = 'keymap-key';
+    btn.textContent = keyId;
+  }
+  document.querySelectorAll('.keymap-cancel').forEach((b) => { b.style.display = 'none'; });
+  listeningFor = null;
+}, true);
+
+loadKeymap();
+
+// SETUP in the status bar presses the terminal's Setup key, so users do
+// not need to know the key combination; the firmware then opens Setup.
+document.getElementById('setup-link').onclick = (ev) => {
+  ev.preventDefault();
+  if (!poweredOn) return; // hidden while off; ignore a stray click
+  // Hold the key about as long as a finger would: the firmware does not
+  // take a press and release that arrive at the same instant as the
+  // Setup key (its own test holds the key ~130 ms).
+  sendKey('fn:Setup', true);
+  setTimeout(() => sendKey('fn:Setup', false), 150);
+  canvas.focus();
+};
+
+// Host codepage (EBCDIC <-> characters), kept in the browser like web5250.
+const codepageSelect = document.getElementById('codepage-select');
+if (settings.codepage) codepageSelect.value = settings.codepage;
+codepageSelect.addEventListener('change', () => saveSetting('codepage', codepageSelect.value));
+
+// Text colour (Settings > Display): the terminal's colours, or a mono
+// phosphor: IBM green, DEC amber, white or 3279 blue.
+const colorSelect = document.getElementById('color-select');
+function applyColor(name) {
+  const p = PHOSPHORS[name] || PHOSPHORS.green;
+  // "colour" keeps green for the powered-off hint
+  COLORS.normal = p.normal;
+  COLORS.high = p.high;
+  if (lastFont) buildAtlases(lastFont);
+  if (lastScreen) drawScreen(lastScreen.rows, lastScreen.cols, lastScreen.cells);
+  else if (!poweredOn) drawPoweredOff();
+}
+if (settings.color && (PHOSPHORS[settings.color] || settings.color === 'colour')) {
+  colorSelect.value = settings.color;
+}
+applyColor(colorSelect.value);
+colorSelect.addEventListener('change', () => {
+  saveSetting('color', colorSelect.value);
+  applyColor(colorSelect.value);
+});
+
+// ── Sound ───────────────────────────────────────────────────────────
+//
+// The terminal's speaker, as the firmware drives it (server "sound"
+// messages): a tone switched on and off (the alarm: ~0.8 s for the host,
+// ~0.2 s for local errors, a short beep at power-on) and a click per key.
+// Volume 0-31 comes from the terminal's own Setup choices. The pitch is
+// not known from the hardware; 1 kHz is a guess. Browsers allow audio
+// only after a user gesture, so the AudioContext starts on the first key
+// press or click.
+let audio = null;
+let tone = null;          // {osc, gain} while a tone sounds
+let lastClicks = 0;
+const soundSelect = document.getElementById('sound-select');
+if (settings.sound === 'off' || settings.sound === 'on') soundSelect.value = settings.sound;
+soundSelect.addEventListener('change', () => {
+  saveSetting('sound', soundSelect.value);
+  if (soundSelect.value === 'off') toneOff();
+});
+function soundOn() { return soundSelect.value !== 'off'; }
+// "Mute keyboard click" silences only the clicks; the alarm still sounds
+const muteClick = document.getElementById('mute-click');
+muteClick.checked = settings.muteClick === true;
+muteClick.addEventListener('change', () => saveSetting('muteClick', muteClick.checked));
+
+function audioReady() {
+  if (!audio) {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return null;
+    audio = new AC();
+  }
+  if (audio.state === 'suspended') audio.resume();
+  return audio;
+}
+for (const ev of ['keydown', 'mousedown']) {
+  window.addEventListener(ev, () => {
+    if (!soundOn()) return;
+    audioReady();
+    if (clickStyle.value === 'realistic') loadRecordedClicks();
+  }, true);
+}
+
+function gainFor(volume) { return Math.max(0, Math.min(31, volume)) / 31 * 0.25; }
+
+function toneOn(volume) {
+  const a = audioReady();
+  if (!a || tone) return;
+  const osc = a.createOscillator();
+  const gain = a.createGain();
+  osc.type = 'square';
+  osc.frequency.value = 1000;
+  gain.gain.value = gainFor(volume) * 0.5; // square waves sound loud
+  osc.connect(gain).connect(a.destination);
+  osc.start();
+  tone = { osc: osc, gain: gain };
+}
+
+function toneOff() {
+  if (!tone) return;
+  // a 5 ms fade avoids a pop at the end of the tone
+  const t = audio.currentTime;
+  tone.gain.gain.setTargetAtTime(0, t, 0.005);
+  tone.osc.stop(t + 0.03);
+  tone = null;
+}
+
+// Realistic key click (Settings > Keyboard click): four keystrokes of a
+// real IBM 3477 with its 122-key keyboard, cut from a video
+// (leela.pocnet.net/~poc/3477.mov, 0:34.99, 0:35.56, 0:36.15, 0:44.42).
+// Each is the buckling-spring clack alone. A narrow 3,520 Hz tone heard
+// on only a third of the presses in the video (not part of the key
+// press), and the room's steady tones at 2.5 and 5.6 kHz, were notched
+// out. Also high-passed at 80 Hz, low-passed at 6 kHz, gated, faded,
+// peak -3 dBFS. Each key plays one of them at random, as real
+// keystrokes never sound alike.
+const clickStyle = document.getElementById('click-style');
+if (settings.clickStyle === 'synthetic' || settings.clickStyle === 'realistic') {
+  clickStyle.value = settings.clickStyle;
+}
+clickStyle.addEventListener('change', () => {
+  saveSetting('clickStyle', clickStyle.value);
+  if (clickStyle.value === 'realistic') loadRecordedClicks();
+});
+let recordedClicks = null; // AudioBuffers, once loaded and decoded
+let recordedLoading = false;
+function loadRecordedClicks() {
+  const a = audioReady();
+  if (!a || recordedClicks || recordedLoading) return;
+  recordedLoading = true;
+  const files = [1, 2, 3, 4].map((i) => '/static/sounds/key-click-' + i + '.wav');
+  Promise.all(files.map((f) => fetch(f)
+    .then((r) => r.arrayBuffer())
+    .then((b) => new Promise((ok, bad) => a.decodeAudioData(b, ok, bad)))))
+    .then((bufs) => { recordedClicks = bufs; })
+    .catch(() => { recordedLoading = false; }); // try again next time
+}
+
+function recordedClick(volume) {
+  const a = audioReady();
+  if (!a) return false;
+  if (!recordedClicks) { loadRecordedClicks(); return false; }
+  const src = a.createBufferSource();
+  src.buffer = recordedClicks[Math.floor(Math.random() * recordedClicks.length)];
+  const gain = a.createGain();
+  // the recordings peak at -3 dBFS; 1.25 is half the first level (2.5),
+  // lowered on request
+  gain.gain.value = gainFor(volume) * 1.25;
+  src.connect(gain).connect(a.destination);
+  src.start();
+  return true;
+}
+
+// click plays one key click: the recorded one when chosen (and loaded),
+// else the synthetic one. A short 3 kHz square-wave burst (CLICK_HZ:
+// ~6 kHz first, halved on request) excites a "hollow" body: two resonant
+// band-pass filters (an octave below the click, and at the click pitch)
+// that ring for a few milliseconds, and a low-pass that removes the
+// harsh square-wave overtones. The burst alone sounded thin and bright.
+const CLICK_HZ = 3000;      // pitch of the exciting burst
+const CLICK_BODY_HZ = 1500; // main resonance (the "hollow" body)
+const CLICK_BODY_Q = 9;     // higher Q = longer, more hollow ring
+const CLICK_LOWPASS_HZ = 3500;
+function click(volume) {
+  if (clickStyle.value === 'realistic' && recordedClick(volume)) return;
+  const a = audioReady();
+  if (!a) return;
+  // 15 ms buffer: 4 ms of burst, then silence for the resonances to ring
+  const n = Math.floor(a.sampleRate * 0.015);
+  const burst = Math.floor(a.sampleRate * 0.004);
+  const buf = a.createBuffer(1, n, a.sampleRate);
+  const d = buf.getChannelData(0);
+  const period = a.sampleRate / CLICK_HZ; // samples per square-wave period
+  for (let i = 0; i < burst; i++) {
+    d[i] = ((i % period) < period / 2 ? 1 : -1) * Math.exp(-i / (burst / 4));
+  }
+  const src = a.createBufferSource();
+  src.buffer = buf;
+  const body = a.createBiquadFilter();  // the hollow resonance
+  body.type = 'bandpass';
+  body.frequency.value = CLICK_BODY_HZ;
+  body.Q.value = CLICK_BODY_Q;
+  const top = a.createBiquadFilter();   // a little of the click pitch
+  top.type = 'bandpass';
+  top.frequency.value = CLICK_HZ;
+  top.Q.value = 5;
+  const topGain = a.createGain();
+  topGain.gain.value = 0.35;
+  const lp = a.createBiquadFilter();
+  lp.type = 'lowpass';
+  lp.frequency.value = CLICK_LOWPASS_HZ;
+  const out = a.createGain();
+  // band-pass filters lose level; make up for it
+  out.gain.value = gainFor(volume) * 3;
+  src.connect(body).connect(lp);
+  src.connect(top).connect(topGain).connect(lp);
+  lp.connect(out).connect(a.destination);
+  src.start();
+}
+
+function playSound(m) {
+  const clicks = m.clicks || 0;
+  // a new terminal (power cycle) counts from 0 again
+  const newClicks = clicks >= lastClicks ? clicks - lastClicks : clicks;
+  lastClicks = clicks;
+  if (!soundOn()) { toneOff(); return; }
+  if (!muteClick.checked) {
+    for (let i = 0; i < Math.min(newClicks, 3); i++) click(m.volume || 0);
+  }
+  if (m.tone) toneOn(m.volume || 0); else toneOff();
+}
+
+// Toolbar buttons must not keep the keyboard focus: Space or Enter typed
+// for the terminal would press them again (e.g. Disconnect).
+for (const b of document.querySelectorAll('#toolbar button')) {
+  b.addEventListener('click', () => canvas.focus());
+}
+
+// Version label at the top right of the screen
+const versionLabel = document.getElementById('version-label');
+if (versionLabel && defaults.version) versionLabel.textContent = 'webibm3483 v' + defaults.version;
+
+drawPoweredOff();
+open();
+
+
+// ── Local screen print ──────────────────────────────────────────────
+//
+// The 3270 Print function (a local copy of the screen; Ctrl+P or the
+// PRINT button) prints through the computer's own print dialog (on
+// macOS the system one): the screen's text as the server sends it for
+// copying (non-display fields are blank), without the status line, in a
+// fixed-width font, black on white.
+function printScreen() {
+  if (!poweredOn || !screenLines.length) return;
+  const lines = screenLines.slice(0, -1); // without the OIA row
+  while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
+  const esc = (t) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const cols = Math.max(80, ...lines.map((l) => l.length));
+  const frame = document.createElement('iframe');
+  frame.style.position = 'fixed';
+  frame.style.width = '0';
+  frame.style.height = '0';
+  frame.style.border = '0';
+  document.body.appendChild(frame);
+  const doc = frame.contentWindow.document;
+  doc.open();
+  doc.write('<!DOCTYPE html><html><head><meta charset="UTF-8"><title>IBM 3483 screen</title>' +
+    '<style>@page { size: ' + (cols > 80 ? 'landscape' : 'portrait') + '; margin: 15mm; }' +
+    'body { margin: 0; } pre { font: 10pt "IBM Plex Mono", "Courier New", monospace;' +
+    ' color: #000; white-space: pre; }</style></head><body><pre>' +
+    esc(lines.join('\n')) + '</pre></body></html>');
+  doc.close();
+  frame.contentWindow.focus();
+  frame.contentWindow.print();
+  // the dialog blocks until closed; remove the frame afterwards
+  setTimeout(() => frame.remove(), 1000);
+  canvas.focus();
+}
+
+document.getElementById('print-link').onclick = (ev) => {
+  ev.preventDefault();
+  printScreen();
+};
