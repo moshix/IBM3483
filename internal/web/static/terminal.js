@@ -26,7 +26,11 @@ const PHOSPHORS = {
   // of the P3-type amber phosphor, high intensity #FFB000 (the usual
   // approximation; no official DEC RGB value exists), normal a dimmer
   // shade of the same hue
-  amber: { normal: [0xd0, 0x8a, 0x00], high: [0xff, 0xb0, 0x00] },
+  // High amber was raised on request (3472 bright fields stood out too
+  // little): red is already full, so green and blue rise together with
+  // the hue kept, (G-B)/(R-B) = 2/3, as a brighter, hotter glow; about
+  // 35% more luminance than normal amber instead of 26% with FFB000.
+  amber: { normal: [0xd0, 0x8a, 0x00], high: [0xff, 0xbe, 0x3c] },
   white: { normal: [0xa7, 0xa7, 0x9d], high: [0xff, 0xff, 0xff] },
   // the blue of the IBM 3279 colour display (an approximation: a bright,
   // slightly violet blue that still reads well on black)
@@ -134,7 +138,8 @@ function b64(s) {
   return out;
 }
 
-// buildAtlas renders one font of the font RAM in one colour: glyph c
+// buildAtlas renders one font of the font RAM in one colour (dots
+// stretched on a monochrome model, see below): glyph c
 // occupies x = c*16 .. c*16+15. Pixel row r of glyph c is the left byte at
 // base+c*32+r and the right byte at base+0x2000+c*32+r, bit 7 leftmost.
 function buildAtlas(font, base, rgb) {
@@ -145,7 +150,14 @@ function buildAtlas(font, base, rgb) {
   const img = g.createImageData(a.width, a.height);
   for (let c = 0; c < 256; c++) {
     for (let r = 0; r < FONT_ROWS; r++) {
-      const bits = (font[base + c * 32 + r] << 8) | font[base + FONT_RIGHT + c * 32 + r];
+      let bits = (font[base + c * 32 + r] << 8) | font[base + FONT_RIGHT + c * 32 + r];
+      // Dot stretching on a monochrome model (3472): each lit dot also
+      // lights the dot to its right, as the terminal's CRT showed its
+      // one-dot strokes (the video smeared every dot into the next and
+      // the phosphor glowed). Without it the 12-dot glyphs' thin strokes
+      // vary in width when the screen is scaled and read as fuzzy. A dot
+      // pushed past the cell's edge is never drawn (cells are cellW wide).
+      if (isMono()) bits |= bits >> 1;
       for (let x = 0; x < GLYPH_W; x++) {
         if (bits & (0x8000 >> x)) {
           const p = (r * a.width + c * GLYPH_W + x) * 4;
@@ -192,11 +204,27 @@ function displayCorrection(ci, rgb) {
   return rgb;
 }
 
+// MONO_TERMINALS are the models with a monochrome screen: the IBM 3472
+// came with a green, white or amber phosphor, chosen in Settings
+// (Phosphor) while one runs.
+const MONO_TERMINALS = ['3472'];
+let runningTerminal = ''; // the model switched on ('' = powered off)
+function isMono() { return MONO_TERMINALS.includes(runningTerminal); }
+
 // colourOf returns the RGB of palette index ci in the chosen text colour.
+// The control unit gives intensified fields red, pink, yellow or white
+// (palette indexes 2, 3, 6, 7, the 3279 colour order) and normal fields
+// blue, green or turquoise: a monochrome screen shows them bright and
+// normal.
 function colourOf(ci) {
+  if (isMono()) {
+    if (ci === 0) return COLORS.black;
+    const p = PHOSPHORS[phosphorSelect.value] || PHOSPHORS.green;
+    return [2, 3, 6, 7].includes(ci) ? p.high : p.normal;
+  }
   if (colorSelect.value === 'colour') return displayCorrection(ci, palette[ci] || palette[7]);
   if (ci === 0) return COLORS.black;
-  return [1, 3, 5, 7].includes(ci) ? COLORS.high : COLORS.normal;
+  return [2, 3, 6, 7].includes(ci) ? COLORS.high : COLORS.normal;
 }
 
 // buildAtlases renders both fonts in the eight colours a cell can have.
@@ -451,12 +479,14 @@ function setPowered(on) {
   powerBtn.innerHTML = on ? '&#x23FB; Power off' : '&#x23FB; Power on';
   powerBtn.className = on ? 'power-on' : 'power-off';
   if (!on) {
+    setRunningTerminal('');
     lastScreen = null; // stop blink redraws of the old screen
     drawPoweredOff();
   }
 }
 
 function powerOn() {
+  setRunningTerminal(terminalSelect.value);
   send({ type: 'power', terminal: terminalSelect.value, codepage: codepageSelect.value });
   canvas.focus();
 }
@@ -857,6 +887,19 @@ function onKey(ev, down) {
     for (const s of heldShift) sendKey(s, true);
     return;
   }
+  // Alt (+ Shift) + F1-F12 that are not mapped go to the terminal as
+  // Alt + PF1-PF12: the terminals' local panels use them (the 3472's
+  // Test and Setup panels)
+  const pf = /^F([1-9]|1[0-2])$/.exec(ev.code);
+  if (pf && ev.altKey && !ev.ctrlKey && !ev.metaKey) {
+    const fn = (ev.shiftKey ? 'AltShiftPF' : 'AltPF') + pf[1];
+    if (down) {
+      for (const s of heldShift) sendKey(s, false);
+      activeFn[ev.code] = fn;
+      sendKey('fn:' + fn, true);
+    }
+    return;
+  }
   if (ev.ctrlKey || ev.altKey || ev.metaKey) return; // unmapped shortcut
   if (ev.code === 'CapsLock' && IS_MAC) {
     // macOS reports Caps Lock as keydown when it turns on and keyup when
@@ -1056,6 +1099,31 @@ colorSelect.addEventListener('change', () => {
   saveSetting('color', colorSelect.value);
   applyColor(colorSelect.value);
 });
+
+// Phosphor (Settings, shown while a monochrome 3472 runs): green, white
+// or amber, taking effect at once (glyph atlases rebuilt, screen redrawn).
+const phosphorSelect = document.getElementById('phosphor-select');
+if (settings.phosphor && PHOSPHORS[settings.phosphor]) phosphorSelect.value = settings.phosphor;
+phosphorSelect.addEventListener('change', () => {
+  saveSetting('phosphor', phosphorSelect.value);
+  redrawColours();
+});
+
+// redrawColours rebuilds the coloured glyphs and redraws the screen.
+function redrawColours() {
+  if (lastFont) buildAtlases(lastFont);
+  if (lastScreen) drawScreen(lastScreen.rows, lastScreen.cols, lastScreen.cells);
+}
+
+// setRunningTerminal records the model switched on and shows the colour
+// setting that fits it: Phosphor for a monochrome model, Text colour
+// otherwise.
+function setRunningTerminal(t) {
+  runningTerminal = t;
+  document.getElementById('phosphor-item').style.display = isMono() ? '' : 'none';
+  document.getElementById('color-item').style.display = isMono() ? 'none' : '';
+  redrawColours();
+}
 
 // ── Sound ───────────────────────────────────────────────────────────
 //

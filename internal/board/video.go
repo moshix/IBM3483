@@ -73,14 +73,10 @@ const (
 	vidMode2  = 0x1A // bit 4: online, the display shows the host buffer [L]
 )
 
-// cellWidth is the width of a character cell in dots (the font is 9
-// dots wide) [C].
-const cellWidth = 9
-
 // geometry returns the displayed host rows and columns, falling back to
 // 24x80 while the firmware has not set them yet.
 func (b *Board) geometry() (rows, cols int) {
-	rows, cols = int(b.mem[varRows]), int(b.mem[varCols])
+	rows, cols = int(b.mem[b.L.Rows]), int(b.mem[b.L.Cols])
 	if rows < 1 || rows > 62 || (cols != 80 && cols != 132) {
 		return 24, 80
 	}
@@ -105,14 +101,12 @@ func (b *Board) ScreenTo(dst []byte) Screen {
 	// A field attribute with display bits 0C makes its field non-display
 	// (Setup: the "Sessions will be terminated" prompt and unavailable
 	// choices follow FC/FD until needed, F000:6319) [C].
-	buf := b.displayBase()
+	addrs, logo := b.rowAddrs(rows, cols)
 	var inherit, inheritFA uint8
-	first := uint32(1) // host page: screen rows start after the OIA row
-	if buf == logoBuf {
-		first = 0
-	}
-	for r := 0; r < rows; r++ {
-		row := buf + 2*uint32(cols*(r+int(first)))
+	for _, row := range addrs[:rows] {
+		if row == blankRow {
+			continue
+		}
 		for c := 0; c < cols; c++ {
 			a := (row + 2*uint32(c)) & 0xFFFFF
 			if b.mem[a]&0xC0 == 0xC0 {
@@ -122,6 +116,11 @@ func (b *Board) ScreenTo(dst []byte) Screen {
 	}
 	put := func(row int, buf uint32) {
 		for c := 0; c < cols; c++ {
+			i := (row*cols + c) * CellBytes
+			if buf == blankRow { // a row the display list blanks
+				dst[i], dst[i+1], dst[i+2] = 0, 0, 0
+				continue
+			}
 			a := (buf + 2*uint32(c)) & 0xFFFFF
 			ch, at := b.mem[a], b.mem[a+1]
 			nonDisplay := false
@@ -147,25 +146,13 @@ func (b *Board) ScreenTo(dst []byte) Screen {
 				// writes it for passwords), hidden from copying too
 				fl |= cellHidden
 			}
-			i := (row*cols + c) * CellBytes
 			dst[i], dst[i+1], dst[i+2] = ch, at, fl
 		}
 	}
-	if buf == logoBuf {
-		// the logo and Setup page is laid out from its first row (Setup:
-		// title at 07000, rule at 070A0, "F3=Exit" at 07E60, F000:6319);
-		// its status row is the local buffer's
-		for r := 0; r < rows; r++ {
-			put(r, buf+2*uint32(cols*r))
-		}
-		put(rows, screenBuf)
-	} else {
-		for r := 0; r < rows; r++ {
-			put(r, buf+2*uint32(cols*(r+1)))
-		}
-		put(rows, buf)
+	for r, a := range addrs {
+		put(r, a)
 	}
-	s := Screen{Rows: total, Cols: cols, CellWidth: cellWidth, Cells: dst}
+	s := Screen{Rows: total, Cols: cols, CellWidth: b.L.CellWidth, Cells: dst}
 	s.CellHeight = int(b.Video.W(vidCellH)&0xFF) + 1
 	if s.CellHeight < 8 || s.CellHeight > 32 {
 		s.CellHeight = 19
@@ -179,13 +166,106 @@ func (b *Board) ScreenTo(dst []byte) Screen {
 		s.CursorTop, s.CursorBot = s.CellHeight-2, s.CellHeight-1
 	}
 	cur := b.Video.W(vidCursor)
-	if cur != 0xFFFF && b.Video.W(vidCtl)&0x80 != 0 && buf != logoBuf {
-		s.CursorRow = int(cur>>8) - int(b.mem[varCurOrgRow])
-		s.CursorCol = int(cur&0xFF) - int(b.mem[varCurOrgCol])
+	if cur != 0xFFFF && b.Video.W(vidCtl)&0x80 != 0 && !logo {
+		s.CursorRow = int(cur>>8) - int(b.mem[b.L.CurOrgRow])
+		s.CursorCol = int(cur&0xFF) - int(b.mem[b.L.CurOrgCol])
 		s.CursorOn = s.CursorRow >= 0 && s.CursorRow < rows &&
 			s.CursorCol >= 0 && s.CursorCol < cols
 	}
 	return s
+}
+
+// blankRow marks a screen row the display list leaves blank.
+const blankRow = ^uint32(0)
+
+// rowAddrs returns the addresses of the shown screen rows, the status
+// row (OIA) last, and whether the 3483's logo/Setup page is shown.
+func (b *Board) rowAddrs(rows, cols int) (addrs []uint32, logo bool) {
+	addrs = make([]uint32, rows+1)
+	if b.L.WalkDisplayList && b.localPage() {
+		b.walkDisplayList(addrs)
+		return addrs, false
+	}
+	buf := b.displayBase()
+	logo = b.L.LogoBuf != 0 && buf == b.L.LogoBuf
+	if logo {
+		// the logo and Setup page is laid out from its first row (Setup:
+		// title at 07000, rule at 070A0, "F3=Exit" at 07E60, F000:6319);
+		// its status row is the local buffer's
+		for r := 0; r < rows; r++ {
+			addrs[r] = buf + 2*uint32(cols*r)
+		}
+		addrs[rows] = b.L.LocalBuf
+		return addrs, true
+	}
+	// host page: row 0 of the buffer is the OIA, the screen rows follow
+	for r := 0; r < rows; r++ {
+		addrs[r] = buf + 2*uint32(cols*(r+1))
+	}
+	addrs[rows] = buf
+	return addrs, false
+}
+
+// walkDisplayList fills addrs (screen rows, then the status row) the way
+// the video gate array scans the screen: from the display list, whose
+// first displayed row is entry 62, the next ones below it [C]
+// (E000:B022 builds it):
+//
+//   - the row's word address W = (A byte 0 & 7F) << 8 | B byte 0, at
+//     physical 2*W; A byte 0 bit 7 blanks the row;
+//   - the 3472 shows its pages at 07A00 (W 3D00 + row*cols: the logo,
+//     Setup and local screens, and the host screen the firmware copies
+//     there from the regen buffer, E000:AE03) and the status row at
+//     095F0 (W 4AF8, E000:B37F); blank rows point at W 4B7C;
+//   - below the screen rows come blank separator rows, then the status
+//     row: the first entry under them that is not blank.
+func (b *Board) walkDisplayList(addrs []uint32) {
+	rows := len(addrs) - 1
+	entry := func(i int) uint32 {
+		a := b.mem[b.L.DisplayListA+4*uint32(i)]
+		if a&0x80 != 0 {
+			return blankRow
+		}
+		w := uint32(a&0x7F)<<8 | uint32(b.mem[b.L.DisplayListB+4*uint32(i)])
+		return 2 * w
+	}
+	for r := 0; r < rows; r++ {
+		addrs[r] = blankRow
+		if i := dlFirst - r; i >= 0 {
+			addrs[r] = entry(i)
+		}
+	}
+	addrs[rows] = blankRow
+	for i := dlFirst - rows; i >= 0; i-- {
+		if a := entry(i); a != blankRow {
+			addrs[rows] = a
+			break
+		}
+	}
+}
+
+// dlFirst is the display list entry of the first displayed row (as on
+// the 3483, dlFirstB); entry 63 above it is not shown: during the logo it
+// holds no screen row [L].
+const dlFirst = 62
+
+// The 3472's screen state [C]: [0xA6C] is 3 for the power-on logo, 2 for
+// other local screens and 0 for the host's; [0x9B0] is 0x92 while Test /
+// Setup runs, whose panels are written into the regen buffer
+// (E000:8977, cs:8CE8 -> 0C00:0000).
+const (
+	var3472Local = 0x00A6C
+	var3472State = 0x009B0
+	stateTest    = 0x92
+)
+
+// localPage reports whether the 3472 shows one of its own pages (from the
+// display list) rather than the host's or Setup's screen in the regen
+// buffer. The host page's display list does not hold its first row and
+// OIA where the walk could find them [L], so host screens keep the
+// regen layout.
+func (b *Board) localPage() bool {
+	return b.mem[var3472Local] != 0 && b.mem[var3472State] != stateTest
 }
 
 // displayBase returns where the shown screen starts (its OIA row). The
@@ -201,11 +281,13 @@ func (b *Board) ScreenTo(dst []byte) Screen {
 //     coax writes.
 func (b *Board) displayBase() uint32 {
 	if b.mem[b.L.DisplayListB+4*62+1]&1 == 0 {
-		return screenBuf
+		return b.L.LocalBuf
 	}
-	switch b.mem[varScreenOwner] {
-	case ownerLogo, ownerSetup:
-		return logoBuf
+	if b.L.ScreenOwner != 0 {
+		switch b.mem[b.L.ScreenOwner] {
+		case ownerLogo, ownerSetup:
+			return b.L.LogoBuf
+		}
 	}
 	return b.L.Regen
 }
@@ -226,8 +308,10 @@ func (b *Board) Font() []byte {
 		for y := 0; y < 32; y++ {
 			a := b.mem[b.L.FontWin+uint32(g*glyphBytes+y)]
 			bb := b.mem[b.L.FontWin+fontPlane+uint32(g*glyphBytes+y)]
-			// dots 0-6 from plane B bits 6-0, dots 7-8 from A bits 7-6
-			row := uint16(bb&0x7F)<<9 | uint16(a&0xC0)<<1
+			// the cell's dots (Layout.CellWidth, FontShift), moved to
+			// the top of the word: bit 15 is the leftmost dot
+			w := b.L.CellWidth
+			row := (uint16(bb)<<8 | uint16(a)) >> b.L.FontShift & (1<<w - 1) << (16 - w)
 			out[base+c*32+y] = uint8(row >> 8)
 			out[base+0x2000+c*32+y] = uint8(row)
 		}
@@ -271,6 +355,9 @@ func ScreenText(cells []byte, cols int) []string {
 // is the 3279 colour order the EAB uses: 0 black, 1 blue, 2 red,
 // 3 pink, 4 green, 5 turquoise, 6 yellow, 7 white.
 func (b *Board) Palette() [16][3]uint8 {
+	if b.L.Mono {
+		return monoPalette
+	}
 	var p [16][3]uint8
 	for i := uint32(0); i < 16; i++ {
 		for k, base := range []uint32{0x50, 0x60, 0x40} { // R, G, B
@@ -280,6 +367,26 @@ func (b *Board) Palette() [16][3]uint8 {
 	}
 	return p
 }
+
+// monoPalette is the green screen of a monochrome model. The control
+// unit gives normal-intensity fields blue, green or turquoise and
+// intensified ones red, pink, yellow or white (the 3279 base colours,
+// controller/cg.go); a monochrome display shows them as normal and bright
+// green [G: phosphor shades chosen to look like the real screen].
+var monoPalette = func() (p [16][3]uint8) {
+	normal := [3]uint8{0x20, 0xC0, 0x30}
+	bright := [3]uint8{0x70, 0xFF, 0x70}
+	for i := 1; i < 16; i++ {
+		switch i & 7 {
+		case 2, 3, 6, 7: // red, pink, yellow, white
+			p[i] = bright
+		case 0:
+		default: // blue, green, turquoise
+			p[i] = normal
+		}
+	}
+	return p
+}()
 
 // ColorIndex is the palette index of a cell attribute: the EAB colour,
 // bits 3-5 (3279 code) [C]. The OIA and cleared cells use 24 (green).

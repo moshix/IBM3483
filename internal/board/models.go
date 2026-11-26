@@ -34,6 +34,8 @@ var Model3483 = Model{
 		Video: gaVideo, Coax: gaCoax, Sys: gaSys,
 		PCB: true, Vector: 0x20,
 		FontWin:      0x40000,
+		CellWidth:    9,
+		FontShift:    6,
 		Regen:        regenBase,
 		CoaxRegs:     coaxRegs3483,
 		DisplayListA: 0x50104,
@@ -41,6 +43,15 @@ var Model3483 = Model{
 		NVRAM:        Range{0x47000, 0x48000},
 		CfgA:         cfgA, CfgB: cfgB,
 		PowerOnCounter: NVPowerOnCounter,
+		Rows:           varRows,
+		Cols:           varCols,
+		CurOrgRow:      varCurOrgRow,
+		CurOrgCol:      varCurOrgCol,
+		ScreenOwner:    varScreenOwner,
+		LocalBuf:       screenBuf,
+		LogoBuf:        logoBuf,
+		WideCfg:        true,
+		DMASeg:         true,
 	},
 	ROMs: []ROMFile{{Name: "ibm3483ROM.bin", Base: 0x80000, Size: 0x80000}},
 	RAM:  []Range{{0x00000, 0x58000}},
@@ -85,12 +96,15 @@ var Model3472 = Model{
 		// the same test times the retrace: the bit high for 14-39 and low
 		// for 756-2265 polling loops of about 65 cycles (limits at
 		// E000:2B40, loops E000:2F3A/2F5C) [C]
-		VsyncCycles: 1700,
+		VsyncCycles:  1700,
+		FrameIRQLate: true,
 	},
 	Layout: Layout{
 		Video: 0x28000, Coax: 0x28100, Sys: 0x30000,
 		PCB: false, Vector: 0x20,
 		FontWin:        0x10000,
+		CellWidth:      12,
+		FontShift:      0,
 		Regen:          0x0C000, // [G] until the coax analysis says
 		CoaxRegs:       0x20300,
 		DisplayListA:   0x20104,
@@ -99,6 +113,16 @@ var Model3472 = Model{
 		CfgA:           0x1C000,
 		CfgB:           0x1C100,
 		PowerOnCounter: 0x1D302,
+		// set by F000:2302 from the model's geometry record [C]
+		Rows:      0x00456,
+		Cols:      0x00458,
+		CurOrgRow: 0x0045A,
+		CurOrgCol: 0x0045C,
+		LocalBuf:  0x01000, // [G] the display list's local page, as on the 3483
+		Mono:      true,
+		// the screen comes from the display list: pages at 07A00, the
+		// host screen copied there from the regen buffer [C]
+		WalkDisplayList: true,
 	},
 	ROMs: []ROMFile{
 		{Name: "ibm3472_part1.bin", Base: 0xC0000, Size: 0x20000, Lane: LaneEven},

@@ -445,7 +445,10 @@ const (
 // Addresses are offsets in the segment held in 5810:0012 [G] (0 in POST).
 func (c *Coax) dma(ctl uint16) {
 	g := c.g
-	base := uint32(g.W(cxDMASeg)) << 4
+	var base uint32
+	if c.b.L.DMASeg {
+		base = uint32(g.W(cxDMASeg)) << 4
+	}
 	src, dst, n := g.W(cxDMASrc), g.W(cxDMADst), g.W(cxDMACnt)
 	at := func(off uint16) uint32 { return (base + uint32(off)) & 0xFFFFF }
 	switch ctl & dmaMode {

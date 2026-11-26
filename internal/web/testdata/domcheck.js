@@ -111,4 +111,15 @@ try {
     metaKey: false, preventDefault() {} };
   els.screen.listeners.keydown[0](ev);
   console.log('PRINTKEY ' + printed.calls);
+  // Phosphor (Settings) only while a 3472 runs; a change is saved at once
+  const shown = () => els['phosphor-item'].style.display + '/' + els['color-item'].style.display;
+  els['btn-power'].onclick(); // the 3483 from above: switch it off
+  const off = shown();
+  els['terminal-select'].value = '3472';
+  els['btn-power'].onclick();
+  const on3472 = shown();
+  els['phosphor-select'].value = 'white';
+  els['phosphor-select'].fire('change');
+  console.log('PHOSPHOR ' + JSON.stringify({ off: off, on: on3472,
+    saved: JSON.parse(store['webibm3483-settings']).phosphor }));
 } catch (e) { console.log('RUNTIME ERROR:', e.message); process.exit(1); }

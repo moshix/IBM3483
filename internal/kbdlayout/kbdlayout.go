@@ -67,6 +67,29 @@ var Functions = []Function{
 	{Name: "Setup", Code: 0x03, Alt: true},
 }
 
+// The terminals' local panels use Alt + PF1-PF12, and Alt + Shift +
+// PF1-PF12: the 3472's Test panel selects its tests with Alt + F1-F12 and
+// opens its Setup values with Alt + F11, then Alt + Shift + F11
+// (E000:5937, E000:63DE) [C, verified in the emulator]. The browser
+// sends them for Alt (+ Shift) + F1-F12 that are not mapped otherwise.
+func init() {
+	pf := []uint8{0x07, 0x0F, 0x17, 0x1F, 0x27, 0x2F, 0x37, 0x3F, 0x47, 0x4F, 0x56, 0x5E}
+	for i, c := range pf {
+		n := itoa(i + 1)
+		Functions = append(Functions,
+			Function{Name: "AltPF" + n, Code: c, Alt: true},
+			Function{Name: "AltShiftPF" + n, Code: c, Alt: true, Shift: true})
+	}
+}
+
+// itoa formats 1-12 (no strconv import for this alone).
+func itoa(n int) string {
+	if n < 10 {
+		return string(rune('0' + n))
+	}
+	return "1" + string(rune('0'+n-10))
+}
+
 // Lookup returns the function of that name.
 func Lookup(name string) (Function, bool) {
 	for _, f := range Functions {

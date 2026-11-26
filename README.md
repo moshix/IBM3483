@@ -29,6 +29,12 @@ and turns the keyboard's codes into 3270 keys.
 ./bin/webibm3483 -listen :8050 -host myhost -port 23 -lock   # public server
 ```
 
+On a Mac, `build.bash` also makes `bin/IBM 3483 Terminal.app`: the desktop
+app with an icon, started by a double click in Finder (drag it to
+Applications or the Dock). `tools/make-macos-app.bash [image] [dir]` builds
+it again with another icon picture or in another folder (default
+`~/Applications`).
+
 The ROM (`ibm3483ROM.bin`, IBM firmware, not committed) is embedded by
 `build.bash`; `-romdir DIR` loads it from a directory instead.
 

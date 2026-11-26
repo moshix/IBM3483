@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
-
 )
 
 // The terminal's non-volatile setup memory (battery-backed RAM on the

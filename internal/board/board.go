@@ -50,6 +50,15 @@ type Layout struct {
 	// FontWin is the character plane of the font-RAM window (fill write
 	// mode, POST font test); the attribute plane is FontWin + 0x8000
 	FontWin uint32
+	// CellWidth is the character cell in dots; a glyph line's dots are
+	// the low CellWidth bits of the word (plane B byte << 8 | plane A
+	// byte) >> FontShift, leftmost dot first [C]:
+	//   - 3483: 9 dots, shift 6 (B bits 6-0, then A bits 7-6);
+	//   - 3472: 12 dots, shift 0: all glyphs together use bits 11-0;
+	//     letters sit in bits 10-2 ("O" is 03F8/0404), box and
+	//     underline characters run to the cell edges
+	CellWidth int
+	FontShift uint
 	// Regen is the coax regen buffer, CoaxRegs the chip's registers
 	// (CoaxRegs + 2*index), DisplayListA/B the display list tables
 	Regen        uint32
@@ -61,6 +70,30 @@ type Layout struct {
 	NVRAM          Range
 	CfgA, CfgB     uint32
 	PowerOnCounter uint32
+	// the firmware's display variables: host rows and columns, cursor
+	// origin (row, column), and who owns the shown screen (0 = no such
+	// variable: the page bit of the display list alone decides)
+	Rows, Cols           uint32
+	CurOrgRow, CurOrgCol uint32
+	ScreenOwner          uint32
+	// LocalBuf: the local screen page (display list page bit 0); LogoBuf
+	// the IBM logo and Setup page (0 = none known)
+	LocalBuf, LogoBuf uint32
+	// WalkDisplayList: the screen decoder follows the display list row by
+	// row (3472) instead of the 3483's fixed page layout (displayBase)
+	WalkDisplayList bool
+	// DMASeg: the block engine's register +12 is the segment of its
+	// addresses (3483); otherwise the addresses are physical and +12
+	// holds a field-attribute word (3472: 38C0, 28F0 for local screens,
+	// E000:AC1E) [C]
+	DMASeg bool
+	// Mono: a monochrome display whose firmware never loads the palette
+	// registers (3472: no write above video +24) [C]; Palette is then a
+	// fixed green screen
+	Mono bool
+	// WideCfg: configuration byte cfgDisplay = 02 gives a display type
+	// with 132 columns (3483, F000:4772); not known for other models
+	WideCfg bool
 }
 
 // Hooks are a model's firmware-specific POST handling: tests skipped,
@@ -83,6 +116,12 @@ type Hooks struct {
 	// VsyncCycles: how long the vertical-retrace status bit stays set
 	// each frame; 0 = vsyncCycles
 	VsyncCycles int
+	// FrameIRQLate: raise the frame interrupt when the retrace bit drops
+	// instead of when it rises. The 3472's retrace is short; its page
+	// switch (F000:2596, loop at 25BB) waits for the bit, and an interrupt
+	// at the start of retrace used it up, so the wait never ended and
+	// Setup hung [C, verified]
+	FrameIRQLate bool
 }
 
 // Model describes one terminal model's board.

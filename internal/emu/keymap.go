@@ -49,6 +49,33 @@ var set3 = map[string]uint8{
 	"Numpad3": 0x7A, "Numpad0": 0x70, "NumpadDecimal": 0x71,
 }
 
+// setupKeys are the terminals whose Setup is not the layout's Alt + PA2:
+// the set-3 make codes in the order they are pressed (released in
+// reverse). The 3472 opens its Test / Setup panels when key 09 is held,
+// then Alt, then key 0A: its keyboard task (F000:A10C) wants Alt and 09
+// down when 0A arrives; Alt pressed before 09 does not count [C, verified
+// in the emulator].
+var setupKeys = map[string][]uint8{
+	"3472": {0x09, kbdlayout.AltLeft, 0x0A},
+}
+
+// ScanCodesFor is ScanCodes for a terminal model: the Setup function
+// follows that model's key combination.
+func ScanCodesFor(model, code string, down bool) []uint8 {
+	keys, ok := setupKeys[model]
+	if code != "fn:Setup" || !ok {
+		return ScanCodes(code, down)
+	}
+	var out []uint8
+	if down {
+		return append(out, keys...)
+	}
+	for i := len(keys) - 1; i >= 0; i-- {
+		out = append(out, 0xF0, keys[i])
+	}
+	return out
+}
+
 // ScanCodes returns the set-3 bytes for a key event, or nil for keys the
 // emulated keyboard does not have (or functions not on the layout).
 // A function
@@ -60,20 +87,22 @@ func ScanCodes(code string, down bool) []uint8 {
 		if !ok {
 			return nil
 		}
-		switch {
-		case down && f.Alt:
-			return []uint8{kbdlayout.AltLeft, f.Code}
-		case down && f.Shift:
-			return []uint8{kbdlayout.ShiftLeft, f.Code}
-		case down:
-			return []uint8{f.Code}
-		case f.Alt:
-			return []uint8{0xF0, f.Code, 0xF0, kbdlayout.AltLeft}
-		case f.Shift:
-			return []uint8{0xF0, f.Code, 0xF0, kbdlayout.ShiftLeft}
-		default:
-			return []uint8{0xF0, f.Code}
+		// modifiers go down first (Alt before Shift) and up last
+		var mods []uint8
+		if f.Alt {
+			mods = append(mods, kbdlayout.AltLeft)
 		}
+		if f.Shift {
+			mods = append(mods, kbdlayout.ShiftLeft)
+		}
+		if down {
+			return append(mods, f.Code)
+		}
+		out := []uint8{0xF0, f.Code}
+		for i := len(mods) - 1; i >= 0; i-- {
+			out = append(out, 0xF0, mods[i])
+		}
+		return out
 	}
 	sc, ok := set3[code]
 	if !ok {

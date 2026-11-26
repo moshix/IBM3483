@@ -32,11 +32,22 @@ type ps2Port struct {
 	busy     int
 	txActive bool
 	txByte   uint8
+	// think counts down the device's processing time after a command
+	// before it may answer (ps2ThinkCycles)
+	think int
 }
 
 // frameCycles is one serial frame on the keyboard line (11 bits at
 // about 10 kHz).
 const ps2FrameCycles = CPUHz / 1000
+
+// ps2ThinkCycles is how long the device takes to process a command
+// before its answer starts (a few ms on a real keyboard). The 3472's send
+// routine (E000:E7B3) polls for the end of its own transmission and then
+// reads the data register for the line acknowledgement (E000:E832); an
+// answer that arrived meanwhile would have been re-armed to FFFF by the
+// receive interrupt (E000:E92D) and the send counted as failed [C].
+const ps2ThinkCycles = 3 * ps2FrameCycles
 
 // PS/2 control bits.
 const (
@@ -118,12 +129,17 @@ func (p *ps2Port) tick(n int) {
 			p.g.SetW(p.dat, 0)
 			if p.dev != nil {
 				p.dev.Command(p.txByte)
+				p.think = ps2ThinkCycles
 			}
 			return
 		}
 		if b, ok := p.dev.next(); ok {
 			p.receive(b)
 		}
+		return
+	}
+	if p.think > 0 {
+		p.think -= n
 		return
 	}
 	if p.dev == nil || p.rxFull || p.g.W(p.ctl) != psDone || !p.dev.pending() {

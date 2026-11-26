@@ -69,7 +69,15 @@
     <div class="settings-section">
       <h3>Display, sound and host</h3>
       <div class="settings-row">
-        <span class="settings-item">
+        <span class="settings-item" id="phosphor-item" style="display:none">
+          <label for="phosphor-select">Phosphor:</label>
+          <select id="phosphor-select">
+            <option value="green" selected>IBM Green</option>
+            <option value="white">White</option>
+            <option value="amber">Amber</option>
+          </select>
+        </span>
+        <span class="settings-item" id="color-item">
           <label for="color-select">Text colour:</label>
           <select id="color-select">
             <option value="colour" selected>Terminal colours (3279)</option>

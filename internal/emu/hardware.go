@@ -57,6 +57,15 @@ var Models = map[string]*Model{
 		},
 		DefaultNVRAM: board.DefaultNVRAM,
 	},
+	"3472": {
+		Name: "3472",
+		New: func(roms fs.FS) (Hardware, error) {
+			return board.New(&board.Model3472, roms)
+		},
+		DefaultNVRAM: func(roms fs.FS) ([]uint8, error) {
+			return board.DefaultNVRAMFor(&board.Model3472, roms)
+		},
+	},
 }
 
 // lookupModel returns the model of that name, or an error.

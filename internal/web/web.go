@@ -124,10 +124,10 @@ type clientMsg struct {
 	Model string `json:"model,omitempty"`
 	// Terminal is the terminal to switch on ("power"): "3483" or "3472"
 	Terminal string `json:"terminal,omitempty"`
-	Code  string `json:"code,omitempty"` // KeyboardEvent.code or "fn:<function>"
-	Down  bool   `json:"down,omitempty"`
-	Host  string `json:"host,omitempty"`
-	Port  string `json:"port,omitempty"`
+	Code     string `json:"code,omitempty"` // KeyboardEvent.code or "fn:<function>"
+	Down     bool   `json:"down,omitempty"`
+	Host     string `json:"host,omitempty"`
+	Port     string `json:"port,omitempty"`
 	// Codepage is the host EBCDIC codepage ("37", "273", ...)
 	Codepage string `json:"codepage,omitempty"`
 	// Text is clipboard text to type into the terminal ("paste")
@@ -331,7 +331,7 @@ func (s *Server) WS(w http.ResponseWriter, r *http.Request) {
 			}
 		case "key":
 			if mach != nil {
-				if codes := emu.ScanCodes(m.Code, m.Down); codes != nil {
+				if codes := emu.ScanCodesFor(mach.TerminalName(), m.Code, m.Down); codes != nil {
 					mach.Key(codes)
 				}
 			}

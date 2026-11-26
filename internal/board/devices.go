@@ -33,6 +33,7 @@ func newSysGA(b *Board) *GA {
 	b.Kbd = newPS2Port(g, 0x06, 0x08, func() { b.CoaxIF.setStat(stKeyboard) })
 	b.Aux = newPS2Port(g, 0x10, 0x12, func() { b.CoaxIF.setStat1(st1Aux) })
 	var frame int
+	var framePending bool // FrameIRQLate: the interrupt waits for retrace end
 	b.installSound(g)
 	// The keyboard announces itself (AA and its ID) when POST has
 	// finished, as a keyboard plugged in after power-on would. POST test
@@ -56,8 +57,17 @@ func newSysGA(b *Board) *GA {
 		b.Kbd.tick(n)
 		frame += n
 		if frame >= frameCycles {
-			// start of vertical retrace: the frame interrupt
+			// start of vertical retrace: the frame interrupt, or at its
+			// end (Hooks.FrameIRQLate)
 			frame -= frameCycles
+			if b.Model.Hooks.FrameIRQLate {
+				framePending = true
+			} else {
+				b.CoaxIF.Tick()
+			}
+		}
+		if framePending && frame >= vsyncLen(b) {
+			framePending = false
 			b.CoaxIF.Tick()
 		}
 	}
@@ -65,11 +75,7 @@ func newSysGA(b *Board) *GA {
 		v := uint16(b.Straps)
 		// vertical sync, active high unless 5800:0026 bit 0 selects
 		// active low (C000:CC5D picks the polarity the same way)
-		vs := vsyncCycles
-		if n := b.Model.Hooks.VsyncCycles; n != 0 {
-			vs = n
-		}
-		inSync := frame < vs
+		inSync := frame < vsyncLen(b)
 		if inSync != (b.Video.regs[0x26]&1 != 0) {
 			v |= 0x0004
 		}
@@ -77,6 +83,14 @@ func newSysGA(b *Board) *GA {
 		return v
 	}
 	return g
+}
+
+// vsyncLen is how long the retrace bit stays set each frame.
+func vsyncLen(b *Board) int {
+	if n := b.Model.Hooks.VsyncCycles; n != 0 {
+		return n
+	}
+	return vsyncCycles
 }
 
 // monitorID returns the four monitor ID pins read in 5840:000E bits 8-11

@@ -76,8 +76,30 @@ func DefaultNVRAMFor(m *Model, roms fs.FS) ([]uint8, error) {
 	}
 	b.Straps = strapDefaults
 	b.Run(defaultNVRAMCycles)
+	// The 3472's factory init writes only the first copy (E000:4B07);
+	// a backup copy that is not valid would be taken as the setup and
+	// the first copy restored from it, so both copies start equal.
+	if b.cfgValid(b.L.CfgA) && !b.cfgValid(b.L.CfgB) {
+		copy(b.mem[b.L.CfgB:b.L.CfgB+cfgSize], b.mem[b.L.CfgA:b.L.CfgA+cfgSize])
+	}
 	b.AllowWideScreen()
 	return b.SaveNVRAM(), nil
+}
+
+// cfgSize is the size of one configuration block.
+const cfgSize = 0x100
+
+// cfgValid reports whether a configuration block holds a setup: words
+// summing to cfgSumValue and not all zero.
+func (b *Board) cfgValid(blk uint32) bool {
+	var sum uint16
+	nonZero := false
+	for w := uint32(0); w < cfgSize; w += 2 {
+		v := uint16(b.mem[blk+w]) | uint16(b.mem[blk+w+1])<<8
+		sum += v
+		nonZero = nonZero || (v != 0 && w != cfgSumWord)
+	}
+	return sum == cfgSumValue && nonZero
 }
 
 // strapDefaults selects POST mode 4, which loads the default setup.
@@ -116,7 +138,7 @@ func (b *Board) SetConfigModel(model int) error {
 // columns (cfgDisplay) unless one is set already, so a model 5 chosen in
 // Setup is kept. It reports whether it changed the setup memory.
 func (b *Board) AllowWideScreen() bool {
-	if b.mem[b.L.CfgA+cfgDisplay] != 0 {
+	if !b.L.WideCfg || b.mem[b.L.CfgA+cfgDisplay] != 0 {
 		return false
 	}
 	b.setConfig(cfgDisplay, displayWith132)

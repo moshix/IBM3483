@@ -18,6 +18,19 @@ func needROM(t *testing.T) *Board {
 	return b
 }
 
+// need3472 loads the 3472 ROM pair from the project directory or skips.
+func need3472(t *testing.T) *Board {
+	t.Helper()
+	if _, err := os.Stat("../../ibm3472_part1.bin"); err != nil {
+		t.Skip("ibm3472_part1.bin not found")
+	}
+	b, err := New(&Model3472, os.DirFS("../.."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
 // w16 writes a word the way the CPU core does: low byte, then high byte,
 // then the end of the instruction (Step ticks the devices).
 func w16(b *Board, a uint32, v uint16) {
