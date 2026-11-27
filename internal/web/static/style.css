@@ -43,15 +43,16 @@ body {
 #zoom-controls #btn-zoom-reset { min-width: 48px; }
 #zoom-controls button:hover { background: #4ec9b0; color: #1a1a1a; }
 #toolbar, #statusbar { flex-shrink: 0; }
-/* The canvas keeps the terminal's native pixels; terminal.js sets its
-   CSS size to the largest that fits #screen-wrap (aspect ratio kept),
-   times the zoom. margin: auto centres it like flex centring would, but
+/* The canvas is the face of a 12" 4:3 CRT: terminal.js sets its CSS
+   size to the largest 4:3 box that fits #screen-wrap, times the zoom,
+   gives it the display's own pixels and draws the terminal's raster
+   into it with a dead zone of unlit glass all round (so no browser
+   scaling here). The slightly rounded corners are the tube's. margin: auto centres it like flex centring would, but
    when zoomed above 100% it overflows to the right and bottom only, so
    scrolling reaches every edge (flex centring would cut off the left
    and top). */
 #screen {
-  image-rendering: pixelated;
-  background: #000; outline: none;
+  background: #000; outline: none; border-radius: 2.5% / 3.3%;
   display: block; margin: auto; flex-shrink: 0;
 }
 /* The version, in subdued gray at the top right corner of the page
