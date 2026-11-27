@@ -132,9 +132,11 @@ func TestTerminalJSRuns(t *testing.T) {
 	if !strings.Contains(string(out), "PRINTKEY 2") {
 		t.Errorf("mapped Print key did not print:\n%s", out)
 	}
-	// the 3472's Phosphor setting shows (instead of Text colour) only
-	// while a 3472 runs, and a change is saved
-	if !strings.Contains(string(out), `PHOSPHOR {"off":"none/","on":"/none","saved":"white"}`) {
+	// the 3472's Monitor setting shows (instead of Text colour) only
+	// while a 3472 runs; its colour monitor draws in the server's palette,
+	// a phosphor in that phosphor's normal and high shade (and black); a change is saved
+	if !strings.Contains(string(out), `PHOSPHOR {"off":"none/","on":"/none","colour":true,`+
+		`"mono":"0,0,0 167,167,157 255,255,255","saved":"white"}`) {
 		t.Errorf("3472 phosphor setting:\n%s", out)
 	}
 	// settings changed in the page are kept in the ibm3483_settings cookie

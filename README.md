@@ -78,6 +78,10 @@ firmware's own factory defaults (POST mode 4).
 - Models 2-5 (24x80, 32x80, 43x80, 27x132) are chosen in the terminal's
   Setup, as on a real 3483; the control unit announces the configured
   model to the host. Model 5 switches to 27x132 when the host asks for it.
+- IBM 3472 (chosen at power-on): in colour by default, with the 3483's
+  colours (the 3472 was sold with a colour monitor; its ROM keeps the
+  same colour attributes). Settings > Monitor switches to a green, white
+  or amber monochrome screen at once.
 - Local screen print (Print function, Ctrl+P, or PRINT under the screen)
   goes to the computer's print dialog.
 - Settings are kept in the cookies ibm3483_settings and ibm3483_keymap.

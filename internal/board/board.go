@@ -87,10 +87,10 @@ type Layout struct {
 	// holds a field-attribute word (3472: 38C0, 28F0 for local screens,
 	// E000:AC1E) [C]
 	DMASeg bool
-	// Mono: a monochrome display whose firmware never loads the palette
-	// registers (3472: no write above video +24) [C]; Palette is then a
-	// fixed green screen
-	Mono bool
+	// FixedPalette: the firmware never loads the palette registers (3472:
+	// no write above video +24) [C]; the display decodes the EAB colour
+	// bits itself, so Palette is the fixed 3279 set (palette3279)
+	FixedPalette bool
 	// WideCfg: configuration byte cfgDisplay = 02 gives a display type
 	// with 132 columns (3483, F000:4772); not known for other models
 	WideCfg bool

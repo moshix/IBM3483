@@ -355,8 +355,8 @@ func ScreenText(cells []byte, cols int) []string {
 // is the 3279 colour order the EAB uses: 0 black, 1 blue, 2 red,
 // 3 pink, 4 green, 5 turquoise, 6 yellow, 7 white.
 func (b *Board) Palette() [16][3]uint8 {
-	if b.L.Mono {
-		return monoPalette
+	if b.L.FixedPalette {
+		return palette3279
 	}
 	var p [16][3]uint8
 	for i := uint32(0); i < 16; i++ {
@@ -368,22 +368,26 @@ func (b *Board) Palette() [16][3]uint8 {
 	return p
 }
 
-// monoPalette is the green screen of a monochrome model. The control
-// unit gives normal-intensity fields blue, green or turquoise and
-// intensified ones red, pink, yellow or white (the 3279 base colours,
-// controller/cg.go); a monochrome display shows them as normal and bright
-// green [G: phosphor shades chosen to look like the real screen].
-var monoPalette = func() (p [16][3]uint8) {
-	normal := [3]uint8{0x20, 0xC0, 0x30}
-	bright := [3]uint8{0x70, 0xFF, 0x70}
-	for i := 1; i < 16; i++ {
-		switch i & 7 {
-		case 2, 3, 6, 7: // red, pink, yellow, white
-			p[i] = bright
-		case 0:
-		default: // blue, green, turquoise
-			p[i] = normal
-		}
+// palette3279 is the colour set of a terminal without palette registers
+// (3472): the 3483 firmware's default palette (ROM file 0x15F8, as
+// Palette reads it after POST) [C for the 3483; G that the 3472's colour
+// monitor shows the same 3279 colours]. The 3472 ROM supports colour: its
+// regen buffer has the same character + EAB cells as the 3483's, and IBM
+// sold it with a 14-inch colour monitor (model FC) beside the green and
+// amber ones. The browser offers phosphor shades for the monochrome ones.
+var palette3279 = func() (p [16][3]uint8) {
+	base := [8][3]uint8{
+		{24, 24, 24},    // 0 black
+		{56, 24, 255},   // 1 blue
+		{219, 24, 24},   // 2 red
+		{231, 24, 255},  // 3 pink
+		{195, 223, 113}, // 4 green
+		{182, 227, 255}, // 5 turquoise
+		{255, 219, 85},  // 6 yellow
+		{255, 231, 255}, // 7 white
+	}
+	for i := range p {
+		p[i] = base[i&7]
 	}
 	return p
 }()

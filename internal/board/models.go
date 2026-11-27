@@ -119,7 +119,8 @@ var Model3472 = Model{
 		CurOrgRow: 0x0045A,
 		CurOrgCol: 0x0045C,
 		LocalBuf:  0x01000, // [G] the display list's local page, as on the 3483
-		Mono:      true,
+		// no palette registers: fixed 3279 colours (video.go palette3279)
+		FixedPalette: true,
 		// the screen comes from the display list: pages at 07A00, the
 		// host screen copied there from the regen buffer [C]
 		WalkDisplayList: true,

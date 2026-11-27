@@ -127,3 +127,22 @@ func TestSetup3472(t *testing.T) {
 		t.Error("Reset did not leave Setup")
 	}
 }
+
+// The 3472 has no palette registers, but its ROM keeps the 3483's
+// character + EAB cells and it was sold with a colour monitor: it shows
+// the colours the 3483 firmware programs into its palette after POST.
+func TestPalette3472(t *testing.T) {
+	b := boot3472(t)
+	b83 := needROM(t)
+	def, err := DefaultNVRAMFor(&Model3483, os.DirFS("../.."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b83.LoadNVRAM(def); err != nil {
+		t.Fatal(err)
+	}
+	b83.Run(150_000_000)
+	if got, want := b.Palette(), b83.Palette(); got != want {
+		t.Errorf("3472 palette\n%v\nwant the 3483's\n%v", got, want)
+	}
+}

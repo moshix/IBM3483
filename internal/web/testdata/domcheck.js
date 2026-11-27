@@ -7,6 +7,15 @@ const fillStyles = [];
 const selRects = [];
 // printed: what a print frame wrote and whether print() was called
 const printed = { html: '', calls: 0 };
+// atlasRGB: the colour of the first lit dot of every glyph atlas drawn
+// (putImageData), so a test can see which colours the glyphs use
+const atlasRGB = [];
+const firstDot = (img) => {
+  for (let p = 0; p < img.data.length; p += 4) {
+    if (img.data[p + 3]) return [img.data[p], img.data[p + 1], img.data[p + 2]].join(',');
+  }
+  return null;
+};
 const el = () => ({ value: '', options: [], style: {}, classList: { contains: () => false },
   contentWindow: { document: { open() {}, write(h) { printed.html += h; }, close() {} },
     focus() {}, print() { printed.calls++; } },
@@ -19,7 +28,10 @@ const el = () => ({ value: '', options: [], style: {}, classList: { contains: ()
     if (this.fillStyle === 'rgba(119,255,153,0.35)') selRects.push([x, y, w, h]);
   }, drawImage() {},
   fillText() { fillStyles.push(this.fillStyle); },
-  createImageData: (w, h) => ({ data: new Uint8ClampedArray(w * h * 4) }), putImageData() {} }),
+  createImageData: (w, h) => ({ data: new Uint8ClampedArray(w * h * 4) }), putImageData(img) {
+    const c = firstDot(img);
+    if (c) atlasRGB.push(c);
+  } }),
   set innerHTML(v) {}, focus() {}, clientWidth: 1000, clientHeight: 700, offsetHeight: 30, width: 300, height: 150 });
 const els = {};
 global.document = { getElementById: (id) => (els[id] = els[id] || el()), createElement: () => el(),
@@ -118,8 +130,27 @@ try {
   els['terminal-select'].value = '3472';
   els['btn-power'].onclick();
   const on3472 = shown();
+  // the 3472's colour monitor (the page's default, as in index.html)
+  // draws in the server's palette as the 3483 does; glyph 0 gets one dot
+  // so each atlas shows its colour
+  const font = new Uint8Array(0x8000);
+  font[0] = 0x80;
+  const pal = [];
+  for (let i = 0; i < 16; i++) pal.push([10 * i, 200, 255 - i]);
+  pal[2] = [219, 24, 24];    // red and white pass displayCorrection unchanged
+  pal[7] = [255, 231, 255];
+  els['phosphor-select'].value = 'colour';
+  els['phosphor-select'].fire('change');
+  msg({ type: 'font', font: b64s(font) });
+  atlasRGB.length = 0;
+  msg({ type: 'screen', rows: 3, cols: 6, cellw: 12, cellh: 10, cells: b64s(cells),
+    currow: 0, curcol: 0, curon: false, post: 0xAA, lines: [], palette: pal });
+  const colour = atlasRGB.includes('219,24,24') && atlasRGB.includes('255,231,255');
+  // a phosphor instead, at once: white normal and high only
+  atlasRGB.length = 0;
   els['phosphor-select'].value = 'white';
   els['phosphor-select'].fire('change');
-  console.log('PHOSPHOR ' + JSON.stringify({ off: off, on: on3472,
+  const mono = [...new Set(atlasRGB)].sort().join(' ');
+  console.log('PHOSPHOR ' + JSON.stringify({ off: off, on: on3472, colour: colour, mono: mono,
     saved: JSON.parse(store['webibm3483-settings']).phosphor }));
 } catch (e) { console.log('RUNTIME ERROR:', e.message); process.exit(1); }

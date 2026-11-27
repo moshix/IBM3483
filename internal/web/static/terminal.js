@@ -151,13 +151,13 @@ function buildAtlas(font, base, rgb) {
   for (let c = 0; c < 256; c++) {
     for (let r = 0; r < FONT_ROWS; r++) {
       let bits = (font[base + c * 32 + r] << 8) | font[base + FONT_RIGHT + c * 32 + r];
-      // Dot stretching on a monochrome model (3472): each lit dot also
+      // Dot stretching on the 3472 (its 12-dot font, any monitor): each lit dot also
       // lights the dot to its right, as the terminal's CRT showed its
       // one-dot strokes (the video smeared every dot into the next and
       // the phosphor glowed). Without it the 12-dot glyphs' thin strokes
       // vary in width when the screen is scaled and read as fuzzy. A dot
       // pushed past the cell's edge is never drawn (cells are cellW wide).
-      if (isMono()) bits |= bits >> 1;
+      if (hasMonitorChoice()) bits |= bits >> 1;
       for (let x = 0; x < GLYPH_W; x++) {
         if (bits & (0x8000 >> x)) {
           const p = (r * a.width + c * GLYPH_W + x) * 4;
@@ -204,12 +204,16 @@ function displayCorrection(ci, rgb) {
   return rgb;
 }
 
-// MONO_TERMINALS are the models with a monochrome screen: the IBM 3472
-// came with a green, white or amber phosphor, chosen in Settings
-// (Phosphor) while one runs.
-const MONO_TERMINALS = ['3472'];
+// MONITOR_TERMINALS are the models sold with a choice of monitor: the
+// IBM 3472 came with a colour monitor (its ROM keeps the same character +
+// EAB cells as the 3483, and the server sends the 3279 colours) or a
+// green, white or amber monochrome one. Settings > Monitor picks one
+// while a 3472 runs; colour is the default.
+const MONITOR_TERMINALS = ['3472'];
 let runningTerminal = ''; // the model switched on ('' = powered off)
-function isMono() { return MONO_TERMINALS.includes(runningTerminal); }
+function hasMonitorChoice() { return MONITOR_TERMINALS.includes(runningTerminal); }
+// isMono: a monochrome monitor is chosen for the running terminal
+function isMono() { return hasMonitorChoice() && !!PHOSPHORS[phosphorSelect.value]; }
 
 // colourOf returns the RGB of palette index ci in the chosen text colour.
 // The control unit gives intensified fields red, pink, yellow or white
@@ -222,7 +226,8 @@ function colourOf(ci) {
     const p = PHOSPHORS[phosphorSelect.value] || PHOSPHORS.green;
     return [2, 3, 6, 7].includes(ci) ? p.high : p.normal;
   }
-  if (colorSelect.value === 'colour') return displayCorrection(ci, palette[ci] || palette[7]);
+  // a 3472 with its colour monitor draws exactly as the 3483 in colour
+  if (hasMonitorChoice() || colorSelect.value === 'colour') return displayCorrection(ci, palette[ci] || palette[7]);
   if (ci === 0) return COLORS.black;
   return [2, 3, 6, 7].includes(ci) ? COLORS.high : COLORS.normal;
 }
@@ -1100,10 +1105,13 @@ colorSelect.addEventListener('change', () => {
   applyColor(colorSelect.value);
 });
 
-// Phosphor (Settings, shown while a monochrome 3472 runs): green, white
-// or amber, taking effect at once (glyph atlases rebuilt, screen redrawn).
+// Monitor (Settings, shown while a 3472 runs): colour (default) or a
+// green, white or amber phosphor, taking effect at once (glyph atlases
+// rebuilt, screen redrawn).
 const phosphorSelect = document.getElementById('phosphor-select');
-if (settings.phosphor && PHOSPHORS[settings.phosphor]) phosphorSelect.value = settings.phosphor;
+if (settings.phosphor && (PHOSPHORS[settings.phosphor] || settings.phosphor === 'colour')) {
+  phosphorSelect.value = settings.phosphor;
+}
 phosphorSelect.addEventListener('change', () => {
   saveSetting('phosphor', phosphorSelect.value);
   redrawColours();
@@ -1116,12 +1124,12 @@ function redrawColours() {
 }
 
 // setRunningTerminal records the model switched on and shows the colour
-// setting that fits it: Phosphor for a monochrome model, Text colour
-// otherwise.
+// setting that fits it: Monitor for a model sold with a choice of
+// monitor, Text colour otherwise.
 function setRunningTerminal(t) {
   runningTerminal = t;
-  document.getElementById('phosphor-item').style.display = isMono() ? '' : 'none';
-  document.getElementById('color-item').style.display = isMono() ? 'none' : '';
+  document.getElementById('phosphor-item').style.display = hasMonitorChoice() ? '' : 'none';
+  document.getElementById('color-item').style.display = hasMonitorChoice() ? 'none' : '';
   redrawColours();
 }
 
