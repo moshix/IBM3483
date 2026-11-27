@@ -1,3 +1,5 @@
+// Copyright 2026 by moshix. All rights reserved.
+
 // Command hostcheck connects the TN3270 host side alone (no terminal) to a
 // host and prints the first screen it receives plus the negotiated mode
 // (TN3270E or TN3270), to check connectivity and the 3270 data stream

@@ -1,3 +1,5 @@
+// Copyright 2026 by moshix. All rights reserved.
+
 // Package controller emulates the IBM 3274 control unit on the far end
 // of the 3483's coax cable (CUT mode): it polls the terminal, brings it
 // up after power-on, mirrors the TN3270 host's presentation space into

@@ -1,3 +1,5 @@
+// Copyright 2026 by moshix. All rights reserved.
+
 package board
 
 // The display, as the firmware sets it up (see MEMORY.md):

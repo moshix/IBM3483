@@ -1,3 +1,5 @@
+// Copyright 2026 by moshix. All rights reserved.
+
 package controller
 
 import "ibm3483/internal/tn3270"

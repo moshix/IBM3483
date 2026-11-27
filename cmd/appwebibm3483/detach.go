@@ -1,3 +1,5 @@
+// Copyright 2026 by moshix. All rights reserved.
+
 package main
 
 // Background start: appwebibm3483 returns the shell prompt at once. The

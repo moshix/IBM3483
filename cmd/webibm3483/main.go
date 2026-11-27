@@ -1,3 +1,5 @@
+// Copyright 2026 by moshix. All rights reserved.
+
 // Command webibm3483 is the multi-user server: it serves emulated IBM
 // 3483 colour 3270 coax terminals to any browser that can reach it. Each
 // browser tab gets its own emulated terminal running the original

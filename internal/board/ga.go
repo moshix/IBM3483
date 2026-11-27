@@ -1,3 +1,5 @@
+// Copyright 2026 by moshix. All rights reserved.
+
 package board
 
 // GA is one 256-byte gate-array register block. Registers not modelled

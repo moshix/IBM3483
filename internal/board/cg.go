@@ -1,3 +1,5 @@
+// Copyright 2026 by moshix. All rights reserved.
+
 package board
 
 // The terminal's character set is the 3270 character-generator ("buffer")

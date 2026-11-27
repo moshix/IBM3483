@@ -1,3 +1,5 @@
+// Copyright 2026 by moshix. All rights reserved.
+
 // Package cpu implements an Intel 8088 interpreter, faithful enough to
 // run the IBM InfoWindow terminal firmware unmodified.
 //

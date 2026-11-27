@@ -3,6 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="author" content="moshix">
+<meta name="copyright" content="Copyright 2026 by moshix. All rights reserved.">
 <title>Inside the IBM 3483 and 3472 ROMs: finding the setup bytes</title>
 <style>
 :root{
@@ -105,6 +107,8 @@ i.code{background:var(--code)}i.data{background:#f2b04c}i.comp{background:var(--
 .glyphs .g{background:#fff;border:1px solid var(--line);border-radius:12px;padding:12px 16px}
 .glyphs .g h4{margin:0 0 4px;color:#0e1726;font-size:15px}
 .small{font-size:14px;color:var(--dim)}
+footer .copy{margin:0 0 8px;color:#0e1726;font-weight:600}
+.byline{margin:14px 0 0;color:var(--dim);font-size:14.5px}
 footer{color:var(--dim);font-size:14px;border-top:1px solid var(--line);margin-top:64px;padding-top:18px}
 @media (max-width:760px){h1{font-size:31px}nav.toc ol{columns:1}figcaption .src{margin-left:0;width:100%}}
 </style>
@@ -115,6 +119,7 @@ footer{color:var(--dim);font-size:14px;border-top:1px solid var(--line);margin-t
 <p class="lead">How the two 3270 terminals' firmware is built (8086 machine code, entry points, glyph tables,
 compressed screens, the Setup entry), and how the bytes for the 3270 model, the cursor style and the cursor
 blink were found and confirmed in the code.</p>
+<p class="byline">Copyright &copy; 2026 by moshix. All rights reserved.</p>
 <div class="chips">
  <span class="chip"><i style="background:var(--code)"></i>code</span>
  <span class="chip"><i style="background:#f2b04c"></i>data</span>
@@ -446,7 +451,7 @@ TERMINAL ID (coax command 09). Both ROMs hold the same table:
 <p>A setup file that already exists (<code>~/.config/ibm3483/nvram.bin</code>, <code>~/.config/ibm3472/nvram.bin</code>)
 keeps its choices; the defaults apply when it is created.</p>
 
-<footer>Listing excerpts are copied verbatim from <code>ibm3483.listing</code> and <code>ibm3472.listing</code>
+<footer><p class="copy">Copyright &copy; 2026 by moshix. All rights reserved.</p>Listing excerpts are copied verbatim from <code>ibm3483.listing</code> and <code>ibm3472.listing</code>
 (made by <code>tools/disasm3483.py</code>). ROM maps, stream sizes and decoded text are computed from the ROM
 images by the script that wrote this page; byte values of the setup come from runs of the real ROMs in the
 emulator.</footer>

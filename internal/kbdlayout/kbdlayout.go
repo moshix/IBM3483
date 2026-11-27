@@ -1,3 +1,5 @@
+// Copyright 2026 by moshix. All rights reserved.
+
 // Package kbdlayout describes the terminal keyboard on both ends of the
 // emulation: browser key -> scan code (internal/emu) and, later, the
 // 3270 scan code the firmware reports in its POLL responses -> 3270 key

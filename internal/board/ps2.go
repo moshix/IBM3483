@@ -1,3 +1,5 @@
+// Copyright 2026 by moshix. All rights reserved.
+
 package board
 
 // ps2Port is one of the system gate array's two PS/2-style serial ports

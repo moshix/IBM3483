@@ -1,3 +1,5 @@
+// Copyright 2026 by moshix. All rights reserved.
+
 // Command appwebibm3483 is the desktop launcher: it runs the emulated
 // IBM 3483 3270 terminal for this computer only (loopback), opens it in
 // the default browser, and quits a while after the last browser tab

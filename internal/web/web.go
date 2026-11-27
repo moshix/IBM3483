@@ -1,3 +1,5 @@
+// Copyright 2026 by moshix. All rights reserved.
+
 // Package web serves an emulated IBM 3483 3270 terminal in the browser:
 // the page, its static files, and one WebSocket per terminal. It is
 // shared by the public server (cmd/webibm3483) and the desktop launcher

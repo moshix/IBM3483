@@ -1,3 +1,5 @@
+// Copyright 2026 by moshix. All rights reserved.
+
 //go:build !unix
 
 package main

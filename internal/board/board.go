@@ -1,3 +1,5 @@
+// Copyright 2026 by moshix. All rights reserved.
+
 // Package board models the IBM 3483 logic board around the 80186:
 // memory map, ROM loading and verification, the 186's peripheral control
 // block, and the memory-mapped gate arrays. Everything the firmware

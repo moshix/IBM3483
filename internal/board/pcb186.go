@@ -1,3 +1,5 @@
+// Copyright 2026 by moshix. All rights reserved.
+
 package board
 
 // PCB is the 80186's integrated peripheral control block: 256 bytes of

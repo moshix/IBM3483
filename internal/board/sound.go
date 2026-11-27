@@ -1,3 +1,5 @@
+// Copyright 2026 by moshix. All rights reserved.
+
 package board
 
 // Sound is the speaker state the browser plays: the alarm tone on or

@@ -1,3 +1,5 @@
+// Copyright 2026 by moshix. All rights reserved.
+
 package cpu
 
 // maxPrefixes bounds the prefix bytes decoded in one call of execute, so

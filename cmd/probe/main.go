@@ -1,3 +1,5 @@
+// Copyright 2026 by moshix. All rights reserved.
+
 // Command probe boots the IBM 3483 headless for reverse engineering: it
 // reports where the CPU spends its time, which hardware accesses are not
 // modelled yet, and the POST progress (test numbers written to 5840:000A).

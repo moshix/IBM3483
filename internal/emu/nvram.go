@@ -1,3 +1,5 @@
+// Copyright 2026 by moshix. All rights reserved.
+
 // Package emu runs an emulated IBM 3483 (board) and keeps its state
 // around it; this file holds the non-volatile setup memory file.
 package emu

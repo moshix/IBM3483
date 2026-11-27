@@ -1,3 +1,5 @@
+// Copyright 2026 by moshix. All rights reserved.
+
 package board
 
 // Coax is the 3270 coax interface of the 3483 (coax gate array at

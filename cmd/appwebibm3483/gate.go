@@ -1,3 +1,5 @@
+// Copyright 2026 by moshix. All rights reserved.
+
 package main
 
 // Access control, idle exit, tab presence and browser launch for the
