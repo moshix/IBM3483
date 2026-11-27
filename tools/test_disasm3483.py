@@ -1,7 +1,9 @@
-"""Tests for the IBM 3483 ROM image and its disassembly listing.
+"""Tests for the IBM 3483 and IBM 3472 ROM images and their listings.
 
 Usage:
   test_disasm3483.py --listing ibm3483.listing ibm3483ROM.bin
+  test_disasm3483.py --model 3472 --listing ibm3472.listing \
+                     ibm3472_part1.bin ibm3472_part2.bin
 """
 import argparse
 import re
@@ -30,29 +32,12 @@ def word_sum(data):
     return sum(struct.unpack(f"<{len(data) // 2}H", data)) & 0xFFFF
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--listing", required=True)
-    ap.add_argument("rom")
-    args = ap.parse_args()
-    img = open(args.rom, "rb").read()
-    check(len(img) == 8 * BLOCK, "ROM is 512K")
-    sums = [word_sum(img[i * BLOCK:(i + 1) * BLOCK]) for i in range(8)]
-    check(sums == [0x1234, 0x5678, 0x9ABC, 0xDEF0] * 2,
-          "segment word sums are 1234 5678 9ABC DEF0 (twice)")
-    # The firmware's own checksum table at C000:CFE0: (seg, off, words,
-    # sum) entries must agree with the image
-    tbl = 4 * BLOCK + 0xCFE0
-    for i in range(8):
-        seg, off, words, want = struct.unpack_from("<4H", img, tbl + i * 8)
-        start = (seg << 4) + off - 0x80000
-        got = word_sum(img[start:start + 2 * words])
-        check(got == want, f"ROM table entry {seg:04X}: sum {want:04X}")
-    lst = open(args.listing).read().splitlines()
-    seg_to_block = {s: i for i, s in enumerate(SEGS)}
-
-    # Listing lines are contiguous, cover every byte exactly once, match
-    # the image, and every code line re-decodes to the same instruction
+def check_listing(lst, img, segs, min_code):
+    """The listing's lines are contiguous, cover every byte of the image
+    exactly once and match it, every code line re-decodes to the same
+    instruction, no 80186+ opcode is used, and at least min_code bytes
+    are traced as code."""
+    seg_to_block = {s: i for i, s in enumerate(segs)}
     md = capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_16)
     pos = n_code = n_186 = code_bytes = 0
     for ln in lst:
@@ -81,8 +66,63 @@ def main():
     check(pos == len(img), f"listing covers all {len(img)} bytes once")
     check(n_code > 0, f"{n_code} code lines re-decode identically")
     check(n_186 == 0, "no 80186+ opcodes in code (firmware is 8086 code)")
+    check(code_bytes > min_code,
+          f"{code_bytes} code bytes traced (>{min_code})")
+
+
+def main3472(args):
+    """The 3472: a 16-bit ROM pair (part1 even bytes, part2 odd bytes)
+    forming a 256K image at C0000-FFFFF."""
+    if len(args.rom) != 2:
+        sys.exit("3472: give ibm3472_part1.bin and ibm3472_part2.bin")
+    even, odd = (open(r, "rb").read() for r in args.rom)
+    check(len(even) == len(odd) == 2 * BLOCK, "each ROM half is 128K")
+    img = bytearray(4 * BLOCK)
+    img[0::2], img[1::2] = even, odd
+    sums = [word_sum(img[i * BLOCK:(i + 1) * BLOCK]) for i in range(4)]
+    check(sums == [0x1234, 0x5678, 0x9ABC, 0xDEF0],
+          "segment word sums are 1234 5678 9ABC DEF0")
+    lst = open(args.listing).read().splitlines()
+    check_listing(lst, bytes(img), [0xC000, 0xD000, 0xE000, 0xF000], 100000)
+    text = "\n".join(lst)
+    check("F000:FFF1  EABE0F00E0" in text,
+          "reset F000:FFF0 is cli; ljmp E000:0FBE")
+    for name in ("reset_entry:", "post_start:", "isr_gate_array:",
+                 "task_poweron:", "kbd_task:", "post_t6_vdo:"):
+        check(f"\n{name}\n" in text, f"symbol {name[:-1]} is a code label")
+    check("(video gate array)" in text and
+          "(coax/interrupt gate array)" in text,
+          "far-pointer loads are annotated with hardware blocks")
+    # far calls through the table copied from E000:169C to 0:0014
+    check(text.count("lcall [0x") > 500 and
+          "[0:007C] -> E000:E20C" in text,
+          "lcall [N] resolved through the far-call table")
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--listing", required=True)
+    ap.add_argument("--model", default="3483", choices=["3483", "3472"])
+    ap.add_argument("rom", nargs="+")
+    args = ap.parse_args()
+    if args.model == "3472":
+        return main3472(args)
+    img = open(args.rom[0], "rb").read()
+    check(len(img) == 8 * BLOCK, "ROM is 512K")
+    sums = [word_sum(img[i * BLOCK:(i + 1) * BLOCK]) for i in range(8)]
+    check(sums == [0x1234, 0x5678, 0x9ABC, 0xDEF0] * 2,
+          "segment word sums are 1234 5678 9ABC DEF0 (twice)")
+    # The firmware's own checksum table at C000:CFE0: (seg, off, words,
+    # sum) entries must agree with the image
+    tbl = 4 * BLOCK + 0xCFE0
+    for i in range(8):
+        seg, off, words, want = struct.unpack_from("<4H", img, tbl + i * 8)
+        start = (seg << 4) + off - 0x80000
+        got = word_sum(img[start:start + 2 * words])
+        check(got == want, f"ROM table entry {seg:04X}: sum {want:04X}")
+    lst = open(args.listing).read().splitlines()
     # Analysis estimate: C000-F000 hold ~200K of code
-    check(code_bytes > 180000, f"{code_bytes} code bytes traced (>180000)")
+    check_listing(lst, img, SEGS, 180000)
 
     text = "\n".join(lst)
     check("F000:FFF1  EAFC8D00C0" in text,

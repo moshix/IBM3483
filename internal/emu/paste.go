@@ -11,9 +11,16 @@ import (
 // so the terminal and the control unit apply their normal rules (field
 // types, auto-advance) exactly as for real typing (as in ../ibm3486).
 
-// pasteKeyGap is the time between pasted keys, in CPU cycles: 10 ms per
-// character (100 per second).
-const pasteKeyGap = cpuHz / 100
+// pasteKeyGap is the time between pasted key events (a key press or a
+// release), in CPU cycles: 15 ms. The terminal firmware's keystroke
+// forwarding stalls for good when keyboard events arrive in a burst: a
+// paste that sent Shift, the key and their releases back to back (about
+// 1 ms apart, as no hand types) stopped after a few capital letters,
+// while every 2,096-character mix of capitals, digits and punctuation got
+// through intact with events 6 ms apart or more (paste_test.go
+// TestPasteBurst). 15 ms leaves a wide margin; an event the keyboard does
+// not send (the release of a press-only key) does not wait.
+const pasteKeyGap = cpuHz * 15 / 1000
 
 // charKey is the key that types a character: set-3 make code and Shift.
 type charKey struct {
@@ -44,7 +51,8 @@ var charKeys = func() map[rune]charKey {
 	return m
 }()
 
-// pasteStep is one key of a paste: press and release as set-3 bytes.
+// pasteStep is one key event of a paste: a press (make code) or a
+// release (F0 + code), as set-3 bytes.
 type pasteStep struct {
 	keys []uint8
 }
@@ -53,13 +61,17 @@ type pasteStep struct {
 // tabs Tab; characters without a key and control characters are skipped.
 func pasteSteps(text string) []pasteStep {
 	var out []pasteStep
+	// each key event is its own step, typed pasteKeyGap apart
+	ev := func(keys ...uint8) { out = append(out, pasteStep{keys: keys}) }
 	press := func(code uint8, shift bool) {
 		if shift {
-			out = append(out, pasteStep{keys: []uint8{kbdlayout.ShiftLeft, code,
-				0xF0, code, 0xF0, kbdlayout.ShiftLeft}})
-			return
+			ev(kbdlayout.ShiftLeft)
 		}
-		out = append(out, pasteStep{keys: []uint8{code, 0xF0, code}})
+		ev(code)
+		ev(0xF0, code)
+		if shift {
+			ev(0xF0, kbdlayout.ShiftLeft)
+		}
 	}
 	fn := func(name string) {
 		if f, ok := kbdlayout.Lookup(name); ok {

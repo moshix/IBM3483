@@ -1,0 +1,96 @@
+# IBM 3472 symbols: SSSS:OOOO name ; comment
+# ROM addresses (C0000-FFFFF) become labels in the listing; others are
+# listed in the header.  Confidence: [C] confirmed, [L] likely, [G] guess.
+# An 8086 on a 16-bit bus; the same gate-array family as the 3483 at
+# 28000 (video), 28100 (coax, interrupts), 30000 (system).
+
+# --- reset and POST -------------------------------------------------------
+E000:0FBE reset_entry       ; [C] target of the reset jump at F000:FFF0
+E000:1028 post_start        ; [C] cli; gate-array init (2810:0=2000, 3000:2=809B)
+E000:1084 post_after_rom    ; [C] install vectors, start mode, display type
+E000:10FD post_script       ; [C] POST script interpreter (scripts at E000:11D4)
+E000:1120 post_end          ; [C] tone off, power-on counter, ljmp [0x54]
+E000:12D9 post_error        ; [C] show test number and 3-letter code at 07A00
+E000:134B post_halt         ; [C] hlt after a failed test, then wait for Reset
+E000:13AB post_display_type ; [C] display type from straps / setup
+E000:15EA post_start_mode   ; [C] 3000:000E bits 0-1: 3 normal, 2 mode 4 ...
+E000:1645 copy_vectors      ; [C] E000:169C -> 0:0014, 0x1F6 words
+E000:1A8A post_ram_early    ; [C] RAM 0014-03FF and 5200-59FF before the stack
+E000:1B66 rom_checksum      ; [C] segment word sums 1234/5678/9ABC/DEF0
+E000:1C08 post_t1_reg       ; [C] POST test 1 REG: CRTC registers
+E000:1D4C post_t3_fnt       ; [C] POST test 3 FNT: font window fill mode
+E000:1E52 post_t2_ram       ; [C] POST test 2 RAM
+E000:224A post_t9_mon       ; [C] POST test 9 MON: monitor I2C (display type 2)
+E000:23AA post_t4_awp       ; [C] POST test 4 AWP: coax wrap
+E000:23BB post_t5_com       ; [C] POST test 5 COM (mode 1 only)
+E000:2B4A post_t6_vdo       ; [C] POST test 6 VDO: retrace timing, counter
+E000:2D82 vdo_count         ; [C] counter for one frame; AL must equal AH
+E000:2DEA vdo_count_any     ; [C] counter for one frame; must be non-zero
+E000:2F3A vsync_wait_high   ; [C] retrace bit high for 14-39 polls
+E000:2F5C vsync_wait_low    ; [C] retrace bit low for 756-2265 polls
+E000:322C post_t10_kif      ; [C] POST test 10 KIF: keyboard line loopback
+E000:33B4 post_t11_kwp      ; [C] POST test 11 KWP: keyboard wrap
+E000:3470 post_t12_kbd      ; [C] POST test 12 KBD: keyboard reset and ID
+E000:3634 post_t7_nvw       ; [C] POST test 7 NVW: setup memory write
+E000:370E post_t8_nvr       ; [C] POST test 8 NVR: setup checksums
+E000:3C13 post_err_text     ; [C] write error text to the POST screen
+E000:3CAD fatal_tone        ; [C] error tone (3000:0002 = 9B)
+E000:4B07 factory_config    ; [C] mode 4: defaults from [0x2DC] to 1C000
+
+# --- interrupts (one vector, 20h) -----------------------------------------
+E000:013D isr_gate_array    ; [C] int 20h: 2810:000C status, dispatch E000:0F76
+E000:0566 isr_data_written  ; [C] status bit 15: display data written
+E000:0594 isr_keyboard      ; [C] status bit 4: keyboard frame received
+E000:0750 isr_lcr           ; [C] bit 14: LOAD CONTROL REGISTER
+E000:09AA isr_lsc           ; [C] bit 13: LOAD SECONDARY CONTROL
+E000:09DC isr_reset         ; [C] bit 11: coax RESET
+E000:09E6 isr_clear         ; [C] bit 10: CLEAR done
+E000:0A07 isr_clear_eab     ; [C] bit 9: CLEAR of the EAB done
+E000:0A22 isr_poll_ack      ; [C] bit 8: POLL/ACK, sets 2800:001A bit 4
+E000:0A93 isr_poll_action   ; [C] bit 7: POLL action (alarm, click)
+E000:0B4F isr_tick          ; [C] bit 6: periodic tick
+E000:0CED isr_ac_loaded     ; [C] bit 5: address counter loaded (cursor)
+
+# --- run time ---------------------------------------------------------------
+E000:A1F2 decompress        ; [C] decompressor (font, logo page)
+E000:A430 runtime_entry     ; [C] end of POST jumps here
+E000:AC1E screen_copy       ; [C] block engine copy (2810:0012 = FA word)
+E000:B022 dl_build          ; [C] build the display lists 20104/20504
+E000:DD9A task_poweron      ; [C] task 12: logo page, then the logo wait
+E000:DF15 logo_wait         ; [C] [0x7A5] * 4 * CB70 loops (config +85)
+E000:E095 idle_loop         ; [C] the run time's idle loop
+E000:E30F font_load         ; [C] font descriptors at [0x1FC] -> 10000
+E000:E7B3 kbd_send          ; [C] send a byte to the keyboard (3000:0006/8)
+E000:E87A kbd_recv          ; [C] read a keyboard frame (FE on parity error)
+E000:E94E sound_update      ; [C] tone register 3000:0002
+E000:53B2 task_test         ; [C] task 10: Test / Setup
+E000:5522 test_enter        ; [C] enter Test: [0x9B0] = 92
+E000:63DE setup_values      ; [C] Alt+Shift+F11: the Setup values panel
+E000:7F12 test_panel        ; [C] draw the Test panel into the regen buffer
+F000:1F1F task_screen       ; [C] task 6: screen format, page switch
+F000:2596 page_vsync_wait   ; [C] waits for the retrace bit (loop at 25BB)
+F000:2992 key_remap         ; [L] key code remapping by keyboard / language
+F000:97F1 config_load       ; [C] setup 1C000 -> RAM 0720, check 3317
+F000:9DD6 microcode_load    ; [C] coax microcode tables -> RAM 9C00
+F000:A10C kbd_task          ; [C] keyboard task: 09 + Alt + 0A opens Test
+F000:A5D3 post_message      ; [C] send a message to a task's mailbox
+
+# --- RAM variables (DS = 0) -------------------------------------------------
+0000:0080 vec_int20         ; [C] the only interrupt vector set (int 20h)
+0000:0403 language          ; [L] panel language, default 1F
+0000:0405 page_shown        ; [C] displayed page (2 = local logo page)
+0000:0456 rows              ; [C] host rows (F000:2341)
+0000:0458 cols              ; [C] host columns (F000:2347)
+0000:045A cur_org_row       ; [C] cursor origin row
+0000:045C cur_org_col       ; [C] cursor origin column
+0000:0686 int_mask          ; [C] copy of the interrupt enable 2810:000E
+0000:0720 config_ram        ; [C] working copy of the setup block 1C000
+0000:072A config_model      ; [C] configured 3270 model (config +0A)
+0000:07A5 logo_time         ; [C] logo display time, 500 ms units (cfg +85)
+0000:09B0 term_state        ; [C] 10 normal, 92 Test / Setup
+0000:0A6C local_screen      ; [C] 3 logo, 2 other local screen, 0 host
+0000:5200 post_state        ; [C] POST state block (5200-59FF)
+0000:7A00 page_local        ; [C] local screen page (logo, POST errors)
+0000:C000 regen             ; [C] coax regen buffer: OIA row, then host rows
+1C00:0000 config_a          ; [C] setup block (word sum 3317), copy at 1C100
+1D30:0002 power_on_count    ; [C] 32-bit power-on counter (1D302)

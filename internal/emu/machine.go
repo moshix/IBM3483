@@ -179,7 +179,11 @@ func (m *Machine) run(cycles uint64) {
 		if len(m.pending) > 0 && m.b.Cycles() >= m.nextPast && !m.b.Keyboard().Pending() {
 			m.b.Keyboard().Key(m.pending[0].keys...)
 			m.pending = m.pending[1:]
-			m.nextPast = m.b.Cycles() + pasteKeyGap
+			// an event the keyboard does not send (the release of a
+			// press-only key) needs no pause before the next one
+			if m.b.Keyboard().Pending() {
+				m.nextPast = m.b.Cycles() + pasteKeyGap
+			}
 		}
 		cycles -= n
 	}

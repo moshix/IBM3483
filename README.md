@@ -50,7 +50,8 @@ firmware's own factory defaults (POST mode 4).
 
 ## Tools
 
-- `bin/probe`: headless boot for reverse engineering and testing: POST
+- `go run ./cmd/probe` (not built by `build.bash`): headless boot for
+  reverse engineering and testing (`-terminal 3483|3472`): POST
   progress, hot spots, unmodelled hardware accesses, `-screen`/`-png`,
   `-stopat`, `-watch`, and `-connect host:port -keys KeyA,fn:Enter`
   to run the whole chain against a TN3270 host.
@@ -59,6 +60,12 @@ firmware's own factory defaults (POST mode 4).
   (`.venv/bin/python -I tools/disasm3483.py --listing ibm3483.listing
   --sym tools/ibm3483.sym ibm3483ROM.bin`), checked by
   `tools/test_disasm3483.py`.
+- The same tool makes the IBM 3472 listing `ibm3472.listing`, with the
+  symbols in `tools/ibm3472.sym` (`.venv/bin/python -I
+  tools/disasm3483.py --model 3472 --listing ibm3472.listing --sym
+  tools/ibm3472.sym ibm3472_part1.bin ibm3472_part2.bin`); check it with
+  `tools/test_disasm3483.py --model 3472 --listing ibm3472.listing
+  ibm3472_part1.bin ibm3472_part2.bin`.
 
 ## State
 

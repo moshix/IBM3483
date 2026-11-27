@@ -1,6 +1,5 @@
 #!/bin/bash
-# Build webibm3483 (server), appwebibm3483 (desktop app) and probe (headless
-# boot / reverse-engineering tool) for:
+# Build webibm3483 (server) and appwebibm3483 (desktop app) for:
 #   macOS universal (Intel + Apple Silicon in one binary, via lipo)
 #   Linux amd64
 #   Linux arm64
@@ -22,7 +21,9 @@ cd "$(dirname "$0")"
 VERSION="$(sed -n 's/^const Number = "\(.*\)"$/\1/p' internal/version/version.go)"
 [ -n "$VERSION" ] || { echo "error: no version in internal/version/version.go" >&2; exit 1; }
 LDFLAGS=""
-APPS="webibm3483 appwebibm3483 probe"
+# cmd/probe (headless boot / reverse-engineering tool) is not shipped:
+# run it with go run ./cmd/probe or go build it by hand
+APPS="webibm3483 appwebibm3483"
 EMBED_ROMS="ibm3483ROM.bin ibm3472_part1.bin ibm3472_part2.bin"
 
 command -v lipo >/dev/null || { echo "error: lipo not found (install the Xcode command line tools)" >&2; exit 1; }

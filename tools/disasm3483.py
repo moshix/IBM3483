@@ -5,6 +5,7 @@ part2 the odd bytes (the interleaved header reads 34 72, the reset code
 at FFFF0 "cli; jmp E000:0FBE"). The 256K image maps at C0000-FFFFF, four
 64K segments word-summing to 1234/5678/9ABC/DEF0 like the 3477's.
 Usage: disasm3483.py --model 3472 --listing ibm3472.listing \
+                     --sym tools/ibm3472.sym \
                      ibm3472_part1.bin ibm3472_part2.bin
 
 
@@ -76,14 +77,28 @@ def word_sum(block):
 
 def configure(model):
     """Select the ROM layout of a model (globals used everywhere)."""
-    global ROM_BASE, SEGS, SEG_SUMS, VEC_LEN, HW_BLOCKS, CODE_FROM, MODEL
+    global ROM_BASE, SEGS, SEG_SUMS, VEC_FILE, VEC_LEN, HW_BLOCKS, \
+        CODE_FROM, MODEL
     MODEL = model
     if model == "3472":
         ROM_BASE = 0xC0000
         SEGS = [0xC000, 0xD000, 0xE000, 0xF000]
         SEG_SUMS = [0x1234, 0x5678, 0x9ABC, 0xDEF0]
-        VEC_LEN = 0       # no 3483-style far-call table
-        HW_BLOCKS = []    # not known yet
+        # E000:1645 copies 0x1F6 words from E000:169C (image 0x2169C)
+        # to RAM 0:0014: vectors 05-FF double as the far-call table, so
+        # [0:N] is the word pair at image 0x2169C + N - 0x14
+        VEC_FILE = 0x2169C - 0x14
+        VEC_LEN = 0x14 + 0x1F6 * 2
+        HW_BLOCKS = [
+            (0x28000, 0x28100, "video gate array"),
+            (0x28100, 0x28200, "coax/interrupt gate array"),
+            (0x30000, 0x30100, "system gate array (kbd, tone, straps)"),
+            (0x20000, 0x21000, "coax ID/status regs and display lists"),
+            (0x10000, 0x1C000, "font window / RAM"),
+            (0x1C000, 0x20000, "config / non-volatile area"),
+            (0x0C000, 0x10000, "regen buffer"),
+            (0x07A00, 0x0A000, "local screen page"),
+        ]
         CODE_FROM = 0     # every segment holds code
 
 
@@ -528,6 +543,8 @@ def main():
     n3 = d.fill_gaps()
     code_bytes = len(d.owner)
 
+    t = ROM_BASE + VEC_FILE + 0x14   # where the table copy starts
+    tbl = f"{t >> 4 & 0xF000:04X}:{t - (t >> 4 & 0xF000) * 16:04X}"
     lines = [
         f"; IBM {MODEL} ROM -- 16-bit x86 real-mode disassembly",
         f"; source: {' + '.join(args.rom)}",
@@ -537,7 +554,8 @@ def main():
         + " (verified)",
         "; reset : F000:FFF0",
         "; method: recursive descent from the reset vector, the symbol",
-        ";   file, the far-pointer table at 8000:0048 (labelled vec_*),",
+        f";   file, the far-pointer table copied from {tbl} to 0:0014",
+        ";   (labelled vec_*),",
         ";   the table-call idiom (les bx,cs:[p]=0:0; lcall es:[bx+N]),",
         ";   compiled-C prologues (push bp; sub sp,n; mov bp,sp), EB 00",
         ";   entries, then validated heuristic entries (ent_*) after",
