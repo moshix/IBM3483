@@ -78,6 +78,9 @@ firmware's own factory defaults (POST mode 4).
 - Models 2-5 (24x80, 32x80, 43x80, 27x132) are chosen in the terminal's
   Setup, as on a real 3483; the control unit announces the configured
   model to the host. Model 5 switches to 27x132 when the host asks for it.
+- A new setup memory (first start) is a model 3 with a blinking block
+  cursor on both terminals; the firmwares' own factory setup is model 2
+  with a steady underline.
 - IBM 3472 (chosen at power-on): in colour by default, with the 3483's
   colours (the 3472 was sold with a colour monitor; its ROM keeps the
   same colour attributes). Settings > Monitor switches to a green, white

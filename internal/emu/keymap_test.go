@@ -5,26 +5,14 @@ import (
 	"testing"
 )
 
-// The Setup function follows the terminal: Alt + PA2 on the 3483, key 09
-// held, then Alt, then 0A on the 3472 (released in reverse).
-func TestSetupKeysPerModel(t *testing.T) {
-	for _, c := range []struct {
-		model    string
-		down, up []uint8
-	}{
-		{"3483", []uint8{0x19, 0x03}, []uint8{0xF0, 0x03, 0xF0, 0x19}},
-		{"3472", []uint8{0x09, 0x19, 0x0A}, []uint8{0xF0, 0x0A, 0xF0, 0x19, 0xF0, 0x09}},
-	} {
-		if got := ScanCodesFor(c.model, "fn:Setup", true); !bytes.Equal(got, c.down) {
-			t.Errorf("%s Setup press % X, want % X", c.model, got, c.down)
-		}
-		if got := ScanCodesFor(c.model, "fn:Setup", false); !bytes.Equal(got, c.up) {
-			t.Errorf("%s Setup release % X, want % X", c.model, got, c.up)
-		}
+func TestSetupKeys(t *testing.T) {
+	// Setup is Alt + PA2 (key 03) on every model: the 3483's Setup and the
+	// 3472's Online Setup (F000:A10C), not the 3472's Test panel
+	if got, want := ScanCodes("fn:Setup", true), []uint8{0x19, 0x03}; !bytes.Equal(got, want) {
+		t.Errorf("Setup press % X, want % X", got, want)
 	}
-	// other keys are the same on every model
-	if got := ScanCodesFor("3472", "KeyA", true); !bytes.Equal(got, ScanCodes("KeyA", true)) {
-		t.Errorf("3472 KeyA % X", got)
+	if got, want := ScanCodes("fn:Setup", false), []uint8{0xF0, 0x03, 0xF0, 0x19}; !bytes.Equal(got, want) {
+		t.Errorf("Setup release % X, want % X", got, want)
 	}
 }
 

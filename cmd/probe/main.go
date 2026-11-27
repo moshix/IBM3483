@@ -60,7 +60,6 @@ func main() {
 		fmt.Sscanf(*stopAt, "%x:%x/%d", &stopCS, &stopIP, &stopN)
 	}
 
-	probeTerminal = *termModel
 	roms, from, err := board.ROMSource(*romDir, *termModel)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -429,8 +428,5 @@ func scanCodes(k string, down bool) []uint8 {
 		}
 		return []uint8{0xF0, v}
 	}
-	return emu.ScanCodesFor(probeTerminal, k, down)
+	return emu.ScanCodes(k, down)
 }
-
-// probeTerminal is the -terminal model, for model-specific keys (Setup).
-var probeTerminal = "3483"

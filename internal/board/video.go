@@ -31,7 +31,8 @@ type Screen struct {
 	CursorBlink          bool
 	CursorTop, CursorBot int
 	// Cells holds CellBytes bytes per cell: the character (glyph index
-	// in its font), the attribute byte and flags (cellField, cellHidden)
+	// in its font), the attribute byte and flags (cellField, cellHidden,
+	// cellNormal, cellBright)
 	Cells []byte
 }
 
@@ -42,7 +43,18 @@ const CellBytes = 3
 const (
 	cellField  = 0x01 // a field attribute position (shown blank) [L]
 	cellHidden = 0x02 // part of a non-display field (passwords) [G]
+	// On the 3472's own panels (Setup, logo) the field attribute's
+	// intensify bit decides the brightness: Setup marks the chosen option
+	// of each line only by moving it (FA C0 -> CA/CB, colour byte 38
+	// unchanged) [C]. Host screens carry no such flag: the control unit
+	// gives intensified fields their colour instead.
+	cellNormal = 0x04 // panel cell of a normal-intensity field
+	cellBright = 0x08 // panel cell of an intensified field
 )
+
+// faIntensified reports a 3270 field attribute whose display bits (3-2)
+// are 10: intensified (00 and 01 are normal, 11 non-display).
+func faIntensified(fa uint8) bool { return fa&0x0C == 0x08 }
 
 // Firmware variables and buffers used by the display.
 const (
@@ -102,6 +114,7 @@ func (b *Board) ScreenTo(dst []byte) Screen {
 	// (Setup: the "Sessions will be terminated" prompt and unavailable
 	// choices follow FC/FD until needed, F000:6319) [C].
 	addrs, logo := b.rowAddrs(rows, cols)
+	panel := b.L.WalkDisplayList && b.localPage() // the 3472's own panels
 	var inherit, inheritFA uint8
 	for _, row := range addrs[:rows] {
 		if row == blankRow {
@@ -115,6 +128,8 @@ func (b *Board) ScreenTo(dst []byte) Screen {
 		}
 	}
 	put := func(row int, buf uint32) {
+		// the status row's fields start there (Setup's title row: F8)
+		statusFA := uint8(0)
 		for c := 0; c < cols; c++ {
 			i := (row*cols + c) * CellBytes
 			if buf == blankRow { // a row the display list blanks
@@ -135,6 +150,19 @@ func (b *Board) ScreenTo(dst []byte) Screen {
 				}
 			}
 			var fl uint8
+			if panel && ch&0xC0 != 0xC0 {
+				fa := inheritFA
+				if row == rows {
+					fa = statusFA
+				}
+				if faIntensified(fa) {
+					fl |= cellBright
+				} else {
+					fl |= cellNormal
+				}
+			} else if ch&0xC0 == 0xC0 && row == rows {
+				statusFA = ch
+			}
 			if nonDisplay {
 				fl |= cellHidden
 			}

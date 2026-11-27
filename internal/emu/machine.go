@@ -274,6 +274,3 @@ func (m *Machine) Attach(host controller.Host) {
 // Model returns the 3270 model set in the terminal's own Setup (2-5);
 // the control unit announces it to the host. Safe from any goroutine.
 func (m *Machine) Model() int { return int(m.cuModel.Load()) }
-
-// TerminalName is the terminal model's name ("3483", "3472").
-func (m *Machine) TerminalName() string { return m.model.Name }

@@ -145,7 +145,10 @@ try {
   atlasRGB.length = 0;
   msg({ type: 'screen', rows: 3, cols: 6, cellw: 12, cellh: 10, cells: b64s(cells),
     currow: 0, curcol: 0, curon: false, post: 0xAA, lines: [], palette: pal });
-  const colour = atlasRGB.includes('219,24,24') && atlasRGB.includes('255,231,255');
+  // white also in the 3472 panels' normal-intensity variant (PANEL_DIM)
+  // and intensified variant (PANEL_LIFT)
+  const colour = atlasRGB.includes('219,24,24') && atlasRGB.includes('255,231,255') &&
+    atlasRGB.includes('153,139,153') && atlasRGB.includes('255,245,255');
   // a phosphor instead, at once: white normal and high only
   atlasRGB.length = 0;
   els['phosphor-select'].value = 'white';

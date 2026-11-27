@@ -127,7 +127,7 @@ function showModel(model) {
   if (MODEL_SIZES[model]) modelLabel.textContent = model + ' (' + MODEL_SIZES[model] + ')';
 }
 
-// atlases[font][color] is a canvas with all 256 glyphs side by side
+// atlases[font][variant*8 + color] is a canvas with all 256 glyphs side by side
 let atlases = null;
 let ws = null;
 
@@ -232,12 +232,48 @@ function colourOf(ci) {
   return [2, 3, 6, 7].includes(ci) ? COLORS.high : COLORS.normal;
 }
 
-// buildAtlases renders both fonts in the eight colours a cell can have.
+// PANEL_DIM is how bright a normal-intensity field is next to an
+// intensified one on the 3472's own panels in colour (the monitor's
+// intensity: Setup shows the chosen option only by intensifying its
+// field) [G: chosen to make the choice stand out].
+const PANEL_DIM = 0.6;
+// PANEL_LIFT brings an intensified panel field that far towards white
+// (raised on request: the palette's white, FF E7 FF, did not stand out
+// enough as the chosen Setup option); white becomes FF F5 FF.
+const PANEL_LIFT = 0.6;
+
+// variantColour is the RGB of colour ci in a brightness variant v:
+//   0 - as the colour says (host screens, the 3483);
+//   1 - a 3472 panel cell in a normal-intensity field;
+//   2 - a 3472 panel cell in an intensified field.
+// A phosphor shows 1 and 2 as its normal and high shade; in colour,
+// 2 is the colour lifted by PANEL_LIFT and 1 the colour at PANEL_DIM.
+function variantColour(ci, v) {
+  if (v === 0) return colourOf(ci);
+  if (ci === 0) return COLORS.black;
+  if (isMono()) {
+    const p = PHOSPHORS[phosphorSelect.value] || PHOSPHORS.green;
+    return v === 2 ? p.high : p.normal;
+  }
+  const rgb = colourOf(ci);
+  if (v === 2) return rgb.map((x) => Math.round(x + (255 - x) * PANEL_LIFT));
+  return rgb.map((x) => Math.round(x * PANEL_DIM));
+}
+
+// cellVariant is the brightness variant of a cell from its flags: bit 3
+// intensified, bit 2 normal-intensity panel field (set only on the
+// 3472's own panels).
+function cellVariant(flags) { return flags & 8 ? 2 : flags & 4 ? 1 : 0; }
+
+// buildAtlases renders both fonts in the eight colours a cell can have,
+// each in the three brightness variants (atlas v*8 + ci).
 function buildAtlases(font) {
   lastFont = font;
   atlases = [0, FONT2].map((base) => {
     const set = [];
-    for (let ci = 0; ci < 8; ci++) set.push(buildAtlas(font, base, colourOf(ci)));
+    for (let v = 0; v < 3; v++) {
+      for (let ci = 0; ci < 8; ci++) set.push(buildAtlas(font, base, variantColour(ci, v)));
+    }
     return set;
   });
 }
@@ -248,7 +284,8 @@ function rgbCSS(c) { return 'rgb(' + c[0] + ',' + c[1] + ',' + c[2] + ')'; }
 // attribute's bit 0 selects the second font (graphics, logo blocks) and
 // bits 3-5 the colour (PROVISIONAL: the 3483's attribute layout is not
 // fully known yet). Flags: bit 0 field attribute position, bit 1
-// non-display; both are drawn blank.
+// non-display; both are drawn blank. Bits 2-3: brightness on the 3472's
+// own panels (cellVariant).
 function cellColour(attr) { return (attr >> 3) & 7; }
 
 // Fill colour of the copy-selection highlight.
@@ -286,16 +323,17 @@ function drawScreen(rows, cols, cells) {
       // EAB): 01 blink, 10 reverse, 11 underscore
       const hl = attr >> 6;
       const ci = cellColour(attr);
+      const v = cellVariant(cells[i + 2]);
       if (hl === 2) {
-        ctx.fillStyle = rgbCSS(colourOf(ci));
+        ctx.fillStyle = rgbCSS(variantColour(ci, v));
         ctx.fillRect(x, y, cellW, cellH);
       }
       if (!(hl === 1 && !blinkOn)) {
-        const atlas = atlases[attr & 1][hl === 2 ? 0 : ci];
+        const atlas = atlases[attr & 1][hl === 2 ? 0 : v * 8 + ci];
         ctx.drawImage(atlas, code * GLYPH_W, 0, cellW, cellH, x, y, cellW, cellH);
       }
       if (hl === 3) {
-        ctx.fillStyle = rgbCSS(colourOf(ci));
+        ctx.fillStyle = rgbCSS(variantColour(ci, v));
         ctx.fillRect(x, y + cellH - 2, cellW, 1);
       }
     }

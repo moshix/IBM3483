@@ -83,6 +83,9 @@ func DefaultNVRAMFor(m *Model, roms fs.FS) ([]uint8, error) {
 		copy(b.mem[b.L.CfgB:b.L.CfgB+cfgSize], b.mem[b.L.CfgA:b.L.CfgA+cfgSize])
 	}
 	b.AllowWideScreen()
+	for _, d := range m.SetupDefaults {
+		b.setConfig(d.Off, b.mem[b.L.CfgA+d.Off]&^d.Mask|d.Value)
+	}
 	return b.SaveNVRAM(), nil
 }
 

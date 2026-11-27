@@ -331,7 +331,7 @@ func (s *Server) WS(w http.ResponseWriter, r *http.Request) {
 			}
 		case "key":
 			if mach != nil {
-				if codes := emu.ScanCodesFor(mach.TerminalName(), m.Code, m.Down); codes != nil {
+				if codes := emu.ScanCodes(m.Code, m.Down); codes != nil {
 					mach.Key(codes)
 				}
 			}

@@ -23,7 +23,8 @@ func boot3472(t *testing.T) *Board {
 }
 
 // The factory default has both configuration copies valid (the 3472's
-// factory init writes only the first, E000:4B07) with model 2.
+// factory init writes only the first, E000:4B07) with the emulator's
+// defaults: model 3, a blinking block cursor (Model3472.SetupDefaults).
 func TestDefaultNVRAM3472(t *testing.T) {
 	b := need3472(t)
 	def, err := DefaultNVRAMFor(&Model3472, os.DirFS("../.."))
@@ -37,14 +38,18 @@ func TestDefaultNVRAM3472(t *testing.T) {
 		if !b.cfgValid(blk) {
 			t.Errorf("configuration block %05X not valid", blk)
 		}
-		if m := b.mem[blk+cfgModel]; m != 2 {
-			t.Errorf("block %05X model %d, want 2", blk, m)
+		if m := b.mem[blk+cfgModel]; m != 3 {
+			t.Errorf("block %05X model %d, want 3", blk, m)
+		}
+		if b.mem[blk+cfgCursor]&cursorBlock == 0 || b.mem[blk+cfgBlink]&cursorBlink == 0 {
+			t.Errorf("block %05X cursor % X, want block and blink", blk, b.mem[blk+0x22:blk+0x24])
 		}
 	}
 }
 
 // POST passes, the keyboard is configured to the end (F4 = enable), and
-// the firmware sets up a 24x80 display.
+// the firmware sets up the default model 3 (32x80) with a blinking
+// block cursor.
 func TestBoot3472(t *testing.T) {
 	b := boot3472(t)
 	if p := b.POSTCode(); p != postDone {
@@ -54,10 +59,13 @@ func TestBoot3472(t *testing.T) {
 	if len(log) == 0 || log[len(log)-1] != 0xF4 {
 		t.Errorf("keyboard commands % X, want the set-up through F4", log)
 	}
-	if r, c := b.geometry(); r != 24 || c != 80 {
-		t.Errorf("geometry %dx%d, want 24x80", r, c)
+	if r, c := b.geometry(); r != 32 || c != 80 {
+		t.Errorf("geometry %dx%d, want 32x80", r, c)
 	}
 	s := b.ScreenTo(nil)
+	if !s.CursorBlock || !s.CursorBlink {
+		t.Errorf("cursor block %v blink %v, want both", s.CursorBlock, s.CursorBlink)
+	}
 	if s.CellWidth != 12 {
 		t.Errorf("cell width %d, want 12", s.CellWidth)
 	}
@@ -125,6 +133,61 @@ func TestSetup3472(t *testing.T) {
 	press([]uint8{0x11}, CPUHz*15/100)
 	if screenHas(b, "Reset=Exit") {
 		t.Error("Reset did not leave Setup")
+	}
+}
+
+// Alt + PA2 (key 03, the browser's Setup) opens the 3472's Online Setup
+// (F000:A10C, state 20); Enter on "Go to offline setup" and again on the
+// warning gives Offline Setup (state 91), whose "Customize display
+// station" holds the screen size (3270 model 2-5).
+func TestOnlineSetup3472(t *testing.T) {
+	b := boot3472(t)
+	press := func(make ...uint8) {
+		b.Keyboard().Key(make...)
+		b.Run(CPUHz * 15 / 100)
+		var brk []uint8
+		for i := len(make) - 1; i >= 0; i-- {
+			brk = append(brk, 0xF0, make[i])
+		}
+		b.Keyboard().Key(brk...)
+		b.Run(30_000_000)
+	}
+	const enter, down = 0x58, 0x60
+	press(0x19, 0x03)
+	if !screenHas(b, "Online Setup") || !screenHas(b, "Go to offline setup") {
+		t.Fatal("Alt + PA2 did not open Online Setup")
+	}
+	press(down)
+	press(enter)
+	press(enter)
+	if !screenHas(b, "Offline Setup") {
+		t.Fatal("Go to offline setup did not open Offline Setup")
+	}
+	press(enter)
+	if !screenHas(b, "24 x 80     32 x 80     43 x 80     27 x 132") {
+		t.Fatal("Customize display station does not offer the screen sizes")
+	}
+	// the chosen option is the intensified field: 32 x 80 (the default
+	// model 3) at first, then 43 x 80 after Right twice (the cursor starts
+	// on the first choice) and Space (all colour 38, white)
+	bright := func(text string) bool {
+		s := b.ScreenTo(nil)
+		for r, row := range ScreenText(s.Cells, s.Cols) {
+			if c := strings.Index(row, text); c >= 0 {
+				return s.Cells[(r*s.Cols+c)*CellBytes+2]&cellBright != 0
+			}
+		}
+		t.Fatalf("%q not on the screen", text)
+		return false
+	}
+	if bright("24 x 80") || !bright("32 x 80") || bright("43 x 80") {
+		t.Error("32 x 80 should be the intensified choice")
+	}
+	press(0x6A) // Right
+	press(0x6A)
+	press(0x29) // Space
+	if bright("32 x 80") || !bright("43 x 80") {
+		t.Error("Space did not intensify 43 x 80")
 	}
 }
 

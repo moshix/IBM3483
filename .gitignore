@@ -1,14 +1,13 @@
 # --- IBM firmware ---------------------------------------------------------
-# The ROM dumps and everything derived from them (images, listings) are IBM
-# copyrighted firmware.  They are kept out of the repository by default;
-# the emulator loads them at runtime from -romdir.  Delete these lines if
-# you deliberately want to version them.
+# The ROM dumps and their images are IBM copyrighted firmware.  They are
+# kept out of the repository by default; the emulator loads them at
+# runtime from -romdir.  Delete these lines if you deliberately want to
+# version them.  The disassembly listings (*.listing) are versioned.
 ibm3483ROM.bin
 ibm3472_part*.bin
 internal/roms/files/*.bin
 *.bin
 *.rom
-*.listing
 
 # --- Go build output ------------------------------------------------------
 /webibm3483

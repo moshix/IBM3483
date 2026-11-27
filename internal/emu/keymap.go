@@ -49,33 +49,6 @@ var set3 = map[string]uint8{
 	"Numpad3": 0x7A, "Numpad0": 0x70, "NumpadDecimal": 0x71,
 }
 
-// setupKeys are the terminals whose Setup is not the layout's Alt + PA2:
-// the set-3 make codes in the order they are pressed (released in
-// reverse). The 3472 opens its Test / Setup panels when key 09 is held,
-// then Alt, then key 0A: its keyboard task (F000:A10C) wants Alt and 09
-// down when 0A arrives; Alt pressed before 09 does not count [C, verified
-// in the emulator].
-var setupKeys = map[string][]uint8{
-	"3472": {0x09, kbdlayout.AltLeft, 0x0A},
-}
-
-// ScanCodesFor is ScanCodes for a terminal model: the Setup function
-// follows that model's key combination.
-func ScanCodesFor(model, code string, down bool) []uint8 {
-	keys, ok := setupKeys[model]
-	if code != "fn:Setup" || !ok {
-		return ScanCodes(code, down)
-	}
-	var out []uint8
-	if down {
-		return append(out, keys...)
-	}
-	for i := len(keys) - 1; i >= 0; i-- {
-		out = append(out, 0xF0, keys[i])
-	}
-	return out
-}
-
 // ScanCodes returns the set-3 bytes for a key event, or nil for keys the
 // emulated keyboard does not have (or functions not on the layout).
 // A function

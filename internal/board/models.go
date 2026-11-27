@@ -68,6 +68,8 @@ var Model3483 = Model{
 		}
 		return nil
 	},
+	// model 3 with a blinking block cursor (TestCursorFromSetup)
+	SetupDefaults: emulatorSetup,
 }
 
 // Model3472 is the IBM 3472 InfoWindow (3270 coax). An 8086 on a 16-bit
@@ -142,7 +144,31 @@ var Model3472 = Model{
 		}
 		return nil
 	},
+	// The 3472's setup offsets were found by choosing the options in its
+	// own Setup (Customization: screen rows x columns; Display Setup:
+	// cursor style, blink) and reading the setup block that changed [C]:
+	// the same as the 3483's.
+	SetupDefaults: emulatorSetup,
 }
+
+// emulatorSetup is the setup the emulator's terminals start with: a
+// model 3 (32x80) with a blinking block cursor. The firmwares' factory
+// setup is model 2 with a steady underline.
+var emulatorSetup = []SetupDefault{
+	{Off: cfgModel, Mask: 0xFF, Value: 3},
+	{Off: cfgCursor, Mask: cursorBlock, Value: cursorBlock},
+	{Off: cfgBlink, Mask: cursorBlink, Value: cursorBlink},
+}
+
+// Cursor setup bytes of the 3483 and the 3472 [C]: style (bit 6 =
+// block) and blink (bit 5 = yes); the firmware copies them into the
+// video gate array's +1C bits 6 and 5.
+const (
+	cfgCursor   = 0x22
+	cursorBlock = 0x40
+	cfgBlink    = 0x23
+	cursorBlink = 0x20
+)
 
 // Models lists the supported models by name.
 var Models = map[string]*Model{

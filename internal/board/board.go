@@ -134,6 +134,15 @@ type Model struct {
 	// Verify checks the assembled ROM space (indexed by physical
 	// address) with the firmware's own checksum rule.
 	Verify func(mem *[1 << 20]uint8) error
+	// SetupDefaults change the firmware's factory setup in the emulator's
+	// default setup memory (DefaultNVRAMFor); Setup can still change them.
+	SetupDefaults []SetupDefault
+}
+
+// SetupDefault sets the bits Mask of configuration byte Off to Value.
+type SetupDefault struct {
+	Off         uint32
+	Mask, Value uint8
 }
 
 // page kinds, at 4 KB granularity
