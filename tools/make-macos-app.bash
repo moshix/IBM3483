@@ -1,24 +1,24 @@
 #!/bin/bash
-# Build a macOS .app ("IBM 3483 Terminal.app") that starts this repo's
-# bin/appwebibm3483, so the desktop terminal (IBM 3483 or 3472, chosen in the
-# browser) opens with a double click and can be put in the Dock or found by
-# Launchpad/Spotlight. Modelled on ../tsu/make-macos-app.bash.
+# Build a macOS .app ("IBM3483.app") that starts this repo's
+# bin/appwebibm3483, so the desktop terminal (IBM 3483 or 3472, chosen on
+# its page) opens in its own window with a double click and can be put in
+# the Dock or found by Launchpad/Spotlight. Modelled on ../tsu/make-macos-app.bash.
 #
-# The bundle holds a COPY of the binary, a tiny launch script and an icon.
+# The bundle holds a COPY of the binary and an icon.
 # build.bash runs this script after every build (the app goes to bin/); run
 # it by hand to put a copy elsewhere, e.g. in ~/Applications.
 #
 # usage: tools/make-macos-app.bash [image] [dest-dir]
 #   image     picture for the icon, JPG, PNG or SVG
 #             (default: tools/appicon.svg)
-#   dest-dir  where to put "IBM 3483 Terminal.app" (default: ~/Applications)
+#   dest-dir  where to put "IBM3483.app" (default: ~/Applications)
 # Pass "" for either argument to keep its default.
 set -euo pipefail
 
 repo=$(cd "$(dirname "$0")/.." && pwd)
 img=${1:-$repo/tools/appicon.svg}
 dest=${2:-$HOME/Applications}
-name="IBM 3483 Terminal"
+name="IBM3483"
 app="$dest/$name.app"
 bin=$repo/bin/appwebibm3483
 
@@ -83,42 +83,15 @@ rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$work/app.icns" "$app/Contents/Resources/app.icns"
 
-# cp -p keeps the mode and the ad-hoc code signature go build puts on
-# Apple Silicon binaries (the signature lives inside the file).
+# cp -p keeps the mode; the bundle is signed as a whole below.
 cp -p "$bin" "$app/Contents/MacOS/appwebibm3483"
 
-# The launcher: appwebibm3483 re-execs itself in the background, opens the
-# browser and exits by itself, so the script just runs it and returns.
-# - Dock apps get a minimal PATH and no useful cwd, hence the path next to
-#   the script and cd to $HOME.
-# - There is no terminal to print to, so output is shown in an alert: on a
-#   non-zero exit (the error), and on exit 0 with output, which is the case
-#   where no browser could be opened and appwebibm3483 printed the URL to
-#   open. A normal start is silent.
-# - The text goes to osascript as an argument ("on run argv"), never pasted
-#   into AppleScript source, so quotes or backslashes in it need no escaping.
-# The heredoc is quoted: nothing in it is expanded at build time.
-cat > "$app/Contents/MacOS/launch" <<'EOF'
-#!/bin/bash
-here=$(cd "$(dirname "$0")" && pwd)
-cd "$HOME" || exit 1
-status=0
-out=$("$here/appwebibm3483" 2>&1) || status=$?
-if [ "$status" -ne 0 ]; then
-  title="IBM 3483 Terminal failed to start"
-elif [ -n "$out" ]; then
-  title="IBM 3483 Terminal"
-else
-  exit 0
-fi
-osascript - "$title" "$out" >/dev/null <<'AS'
-on run argv
-  display alert (item 1 of argv) message (item 2 of argv)
-end run
-AS
-exit "$status"
-EOF
-chmod +x "$app/Contents/MacOS/launch"
+# The binary itself is the bundle's executable (no launch script): it is a
+# Cocoa app with its own window (window_darwin.m), so the Dock shows this
+# bundle's icon and name while it runs, and closing the window quits it.
+# Started from Finder its stdin is not a terminal, so it does not detach
+# into the background (shouldDetach) and shows a startup error in an alert
+# box itself, as there is no terminal to print to.
 
 # the version shown in Finder's Get Info is the emulator's own
 version=$(sed -n 's/^const Number = "\(.*\)"$/\1/p' "$repo/internal/version/version.go")
@@ -129,15 +102,27 @@ cat > "$app/Contents/Info.plist" <<EOF
 <dict>
   <key>CFBundleName</key>            <string>$name</string>
   <key>CFBundleDisplayName</key>     <string>$name</string>
-  <key>CFBundleIdentifier</key>      <string>local.appwebibm3483.launcher</string>
-  <key>CFBundleExecutable</key>      <string>launch</string>
+  <key>CFBundleIdentifier</key>      <string>local.appwebibm3483.app</string>
+  <key>CFBundleExecutable</key>      <string>appwebibm3483</string>
   <key>CFBundleIconFile</key>        <string>app.icns</string>
   <key>CFBundlePackageType</key>     <string>APPL</string>
   <key>CFBundleShortVersionString</key> <string>${version:-0}</string>
-  <key>LSUIElement</key>             <true/>
+  <key>NSHighResolutionCapable</key> <true/>
+  <key>LSMinimumSystemVersion</key>  <string>11.0</string>
+  <!-- the window shows the terminal served over plain http on 127.0.0.1 -->
+  <key>NSAppTransportSecurity</key>
+  <dict><key>NSAllowsLocalNetworking</key> <true/></dict>
 </dict>
 </plist>
 EOF
+
+# Ad-hoc sign the finished bundle ("-" = no certificate). go build signs
+# only the arm64 half of the universal binary, and nothing seals the
+# bundle's Info.plist and icon; a downloaded app in that state can be
+# rejected by macOS as "damaged". Signing must come last: any change to
+# the bundle afterwards breaks the seal. This is not a Developer ID, so a
+# downloaded copy still asks once (right click > Open) before it runs.
+codesign --force --sign - "$app"
 
 # Make Finder/Dock notice the new icon instead of showing a cached one.
 touch "$app"

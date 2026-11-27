@@ -4,9 +4,15 @@
 #   Linux amd64
 #   Linux arm64
 # Output: bin/<app>-<version>-<target>, plus bin/<app> (the macOS
-# universal binary, for running on this Mac), plus "bin/IBM 3483
-# Terminal.app": the desktop app with an icon, started by a double click in
-# Finder (tools/make-macos-app.bash; drag it to Applications or the Dock).
+# universal binary, for running on this Mac), plus "bin/IBM3483.app": the
+# desktop app with an icon and its own window, started by a double click
+# in Finder (tools/make-macos-app.bash; drag it to Applications or the
+# Dock), plus bin/IBM3483-<version>-macos-app.tar.gz: that app packed into
+# one file for uploading (a GitHub release takes files, not folders),
+# plus bin/IBM3483-<version>-linux-<amd64|arm64>-app.tar.gz: the Linux
+# desktop app with its own window (WebKitGTK), an icon, a menu entry and
+# install.sh (tools/make-linux-app.bash; needs Docker, e.g. Colima, and is
+# skipped with a warning without it, or when NO_LINUX_APP=1 is set).
 #
 # The IBM 3483 and 3472 ROMs are embedded: they are copied from this directory into
 # internal/roms/files/ (gitignored) and picked up by go:embed.
@@ -50,15 +56,24 @@ mkdir -p bin
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 rm -rf bin/* # build outputs only, including the .app bundle
-# build GOOS GOARCH APP OUT: pure Go, no cgo, so it cross-compiles anywhere
+# build GOOS GOARCH APP OUT [CGO]: pure Go by default, so it cross-compiles
+# anywhere. CGO=1 is used for the macOS desktop app only: its own window
+# (Cocoa + WKWebView, cmd/appwebibm3483/window_darwin.m) needs cgo, and the
+# Mac's clang builds both arm64 and amd64 (Go passes -arch to it).
 build() {
-  echo "  $3: $1/$2"
-  GOOS="$1" GOARCH="$2" CGO_ENABLED=0 go build -trimpath -ldflags "$LDFLAGS" -o "$4" "./cmd/$3/"
+  if [ "${5:-0}" = 1 ]; then echo "  $3: $1/$2 (cgo)"; else echo "  $3: $1/$2"; fi
+  GOOS="$1" GOARCH="$2" CGO_ENABLED="${5:-0}" go build -trimpath -ldflags "$LDFLAGS" -o "$4" "./cmd/$3/"
 }
 
 for app in $BUILT; do
-  build darwin amd64 "$app" "$tmp/$app-amd64"
-  build darwin arm64 "$app" "$tmp/$app-arm64"
+  # only the desktop app has a window of its own (needs cgo); the plain
+  # Linux binaries made here cannot link GTK/WebKitGTK, so they stay pure Go
+  # and open the browser instead. They run without any libraries; the
+  # Linux app with the window is built in Docker below.
+  cgo=0
+  [ "$app" = appwebibm3483 ] && cgo=1
+  build darwin amd64 "$app" "$tmp/$app-amd64" "$cgo"
+  build darwin arm64 "$app" "$tmp/$app-arm64" "$cgo"
   lipo -create -output "bin/$app-$VERSION-macos-universal" "$tmp/$app-amd64" "$tmp/$app-arm64"
   # convenience copy for running on this Mac: bin/webibm3483, bin/appwebibm3483
   cp "bin/$app-$VERSION-macos-universal" "bin/$app"
@@ -70,6 +85,27 @@ done
 if [ -x bin/appwebibm3483 ]; then
   echo "Building the macOS app..."
   tools/make-macos-app.bash "" bin
+  # Pack the app for upload. -C bin stores it as IBM3483.app/..., so
+  # unpacking gives the app itself; tar keeps the file modes (executable)
+  # and the ad-hoc code signature embedded in the binary. COPYFILE_DISABLE
+  # leaves out macOS ._* metadata files, which would be clutter.
+  COPYFILE_DISABLE=1 tar -czf "bin/IBM3483-$VERSION-macos-app.tar.gz" -C bin IBM3483.app
+fi
+
+# The Linux desktop app with its own window: compiled in a Linux container
+# because cgo needs the target's GTK/WebKitGTK (tools/make-linux-app.bash).
+# Optional: without a running Docker the plain Linux binaries remain.
+LINUX_APPS=""
+if [ -d cmd/appwebibm3483 ] && [ "${NO_LINUX_APP:-0}" != 1 ]; then
+  if command -v docker >/dev/null && docker info >/dev/null 2>&1; then
+    echo "Building the Linux apps..."
+    for arch in amd64 arm64; do
+      tools/make-linux-app.bash "$arch" bin
+      LINUX_APPS="$LINUX_APPS bin/IBM3483-$VERSION-linux-$arch-app.tar.gz"
+    done
+  else
+    echo "warning: docker is not running, skipping the Linux apps" >&2
+  fi
 fi
 
 echo ""
@@ -80,5 +116,10 @@ for app in $BUILT; do
     printf '  %-44s %s\n' "$f" "$(file -b "$f" | head -1 | cut -c1-60)"
   done
 done
-[ -d "bin/IBM 3483 Terminal.app" ] && printf '  %-44s %s\n' "bin/IBM 3483 Terminal.app" "macOS app (double-click)"
+[ -d "bin/IBM3483.app" ] && printf '  %-44s %s\n' "bin/IBM3483.app" "macOS app (double-click)"
+tgz="bin/IBM3483-$VERSION-macos-app.tar.gz"
+[ -f "$tgz" ] && printf '  %-44s %s\n' "$tgz" "the macOS app for upload"
+for f in $LINUX_APPS; do
+  printf '  %-44s %s\n' "$f" "Linux app (WebKitGTK window)"
+done
 exit 0

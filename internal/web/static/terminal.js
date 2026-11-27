@@ -86,8 +86,13 @@ function saveSetting(name, value) {
 }
 
 const defaults = window.WEBIBM3483_DEFAULTS || { model: '2', host: '', port: 3270 };
+// canvas is the CRT face shown in the page, at the display's own pixels;
+// the terminal's raster is drawn dot for dot into frame (ctx) and then
+// scaled into the face by present().
 const canvas = document.getElementById('screen');
-const ctx = canvas.getContext('2d');
+const tubeCtx = canvas.getContext('2d');
+const frame = document.createElement('canvas');
+const ctx = frame.getContext('2d');
 const statusText = document.getElementById('status-text');
 const statusLED = document.getElementById('status-led');
 
@@ -309,8 +314,8 @@ function drawScreen(rows, cols, cells) {
   lastScreen = { rows: rows, cols: cols, cells: cells };
   setCanvasSize(cols, rows);
   ctx.fillStyle = '#000';
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
-  if (!atlases) return;
+  ctx.fillRect(0, 0, frame.width, frame.height);
+  if (!atlases) { present(); return; }
   for (let r = 0; r < rows; r++) {
     for (let c = 0; c < cols; c++) {
       const i = (r * cols + c) * 3;
@@ -380,6 +385,7 @@ function drawScreen(rows, cols, cells) {
       ctx.fillRect(cx, cy + top, cellW, bot - top + 1);
     }
   }
+  present();
 }
 
 // Blink phase for blinking attributes and the cursor.
@@ -388,12 +394,16 @@ setInterval(() => {
   if (lastScreen) drawScreen(lastScreen.rows, lastScreen.cols, lastScreen.cells);
 }, 500);
 
-// fitCanvas shows the terminal with the proportions of its real screen:
-// the 3483 has a 4:3 CRT, whatever its raster (80 or 132 columns,
-// 24/27/43 rows), so the canvas is drawn into the largest 4:3 box that
-// fits below the toolbar, growing and shrinking with the window. Pixels
-// become non-square, as they were on the CRT.
+// fitCanvas shows the terminal on a 12" 4:3 CRT: the face is the largest
+// 4:3 box that fits below the toolbar, growing and shrinking with the
+// window, and whatever raster the terminal puts out (80 or 132 columns,
+// 24/27/43 rows) is stretched over the face minus a dead zone of unlit
+// glass all round, as on the real tube. Dots become non-square, as they
+// were on the CRT.
 const SCREEN_ASPECT = 4 / 3;
+const TUBE_W = 9.6, TUBE_H = 7.2; // inches, a 12" diagonal 4:3 face
+const DEAD_ZONE = 0.4;            // inches of unlit glass on each side
+const DEAD_X = DEAD_ZONE / TUBE_W, DEAD_Y = DEAD_ZONE / TUBE_H;
 const wrap = document.getElementById('screen-wrap');
 function fitCanvas() {
   const pad = 16;
@@ -406,9 +416,56 @@ function fitCanvas() {
   // the zoom scales the whole 4:3 box, so the aspect ratio (and with it
   // the shape of the characters) stays the same at every zoom level
   const boxW = Math.min(w, h * SCREEN_ASPECT) * zoom;
-  canvas.style.width = Math.floor(boxW) + 'px';
-  canvas.style.height = Math.floor(boxW / SCREEN_ASPECT) + 'px';
+  const cssW = Math.floor(boxW), cssH = Math.floor(boxW / SCREEN_ASPECT);
+  canvas.style.width = cssW + 'px';
+  canvas.style.height = cssH + 'px';
+  // the face is drawn at the display's own pixels, so the browser never
+  // rescales it (a CSS stretch of the raster made strokes uneven)
+  const dpr = window.devicePixelRatio || 1;
+  const bw = Math.max(1, Math.round(cssW * dpr)), bh = Math.max(1, Math.round(cssH * dpr));
+  if (canvas.width !== bw || canvas.height !== bh) {
+    canvas.width = bw;
+    canvas.height = bh;
+  }
+  present();
 }
+
+// present draws the raster (frame) into the face's active area with
+// "sharp bilinear" scaling: first enlarged by whole dots (every dot the
+// same size, no blur), then smoothly reduced to the exact size. Only the
+// edges of the dots are blended, so every stroke of a glyph comes out
+// the same width; plain nearest-neighbour stretching by a fraction makes
+// some dots one pixel wider than others, and plain smoothing blurs.
+const big = document.createElement('canvas');
+const bigCtx = big.getContext('2d');
+function present() {
+  const W = canvas.width, H = canvas.height;
+  tubeCtx.fillStyle = '#000';
+  tubeCtx.fillRect(0, 0, W, H);
+  if (!frame.width || !frame.height) return;
+  const x0 = Math.round(W * DEAD_X), y0 = Math.round(H * DEAD_Y);
+  const aw = W - 2 * x0, ah = H - 2 * y0;
+  if (aw <= 0 || ah <= 0) return;
+  const kx = Math.max(1, Math.ceil(aw / frame.width));
+  const ky = Math.max(1, Math.ceil(ah / frame.height));
+  if (big.width !== frame.width * kx || big.height !== frame.height * ky) {
+    big.width = frame.width * kx;
+    big.height = frame.height * ky;
+  }
+  bigCtx.imageSmoothingEnabled = false;
+  bigCtx.drawImage(frame, 0, 0, big.width, big.height);
+  tubeCtx.imageSmoothingEnabled = true;
+  tubeCtx.imageSmoothingQuality = 'high';
+  tubeCtx.drawImage(big, x0, y0, aw, ah);
+}
+// a move to a display with another pixel density (no resize event)
+function watchPixelRatio() {
+  if (!window.matchMedia) return;
+  const mq = window.matchMedia('(resolution: ' + (window.devicePixelRatio || 1) + 'dppx)');
+  if (!mq || !mq.addEventListener) return;
+  mq.addEventListener('change', () => { fitCanvas(); watchPixelRatio(); }, { once: true });
+}
+watchPixelRatio();
 window.addEventListener('resize', fitCanvas);
 
 // Zoom: a factor on the window-filling size (100%). Below 100% the screen
@@ -430,10 +487,9 @@ zoomResetBtn.onclick = () => { setZoom(1); saveSetting('zoom', zoom); canvas.foc
 setZoom(typeof settings.zoom === 'number' ? settings.zoom : 1);
 
 function setCanvasSize(cols, rows) {
-  if (canvas.width !== cols * cellW || canvas.height !== rows * cellH) {
-    canvas.width = cols * cellW;
-    canvas.height = rows * cellH;
-    fitCanvas();
+  if (frame.width !== cols * cellW || frame.height !== rows * cellH) {
+    frame.width = cols * cellW;
+    frame.height = rows * cellH;
   }
 }
 
@@ -442,14 +498,15 @@ function setCanvasSize(cols, rows) {
 function drawPoweredOff() {
   setCanvasSize(80, 25);
   ctx.fillStyle = '#000';
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.fillRect(0, 0, frame.width, frame.height);
   // the hint is a dim version of the chosen text colour (close to the
   // old fixed #1a6b2a for IBM green), so a colour change in Settings
   // shows even while the terminal is off
   ctx.fillStyle = rgbCSS(COLORS.normal.map((v) => Math.round(v * 0.55)));
   ctx.font = '28px monospace';
   ctx.textAlign = 'center';
-  ctx.fillText(poweredOn ? '' : 'Powered off', canvas.width / 2, canvas.height / 2);
+  ctx.fillText(poweredOn ? '' : 'Powered off', frame.width / 2, frame.height / 2);
+  present();
 }
 
 function open() {
@@ -614,13 +671,16 @@ function selBounds() {
   };
 }
 
-// cellAt maps a mouse position to a screen cell (the canvas is scaled by
-// CSS, so positions are converted through its on-screen size).
+// cellAt maps a mouse position to a screen cell, through the face's
+// on-screen size and the dead zone around the raster (a click in the
+// dead zone counts as the nearest cell).
 function cellAt(ev) {
   if (!lastScreen) return null;
   const rect = canvas.getBoundingClientRect();
-  const c = Math.floor((ev.clientX - rect.left) / rect.width * lastScreen.cols);
-  const r = Math.floor((ev.clientY - rect.top) / rect.height * lastScreen.rows);
+  const u = ((ev.clientX - rect.left) / rect.width - DEAD_X) / (1 - 2 * DEAD_X);
+  const v = ((ev.clientY - rect.top) / rect.height - DEAD_Y) / (1 - 2 * DEAD_Y);
+  const c = Math.floor(u * lastScreen.cols);
+  const r = Math.floor(v * lastScreen.rows);
   return {
     r: Math.max(0, Math.min(lastScreen.rows - 1, r)),
     c: Math.max(0, Math.min(lastScreen.cols - 1, c)),
@@ -1349,7 +1409,7 @@ for (const b of document.querySelectorAll('#toolbar button')) {
 
 // Version label at the top right of the screen
 const versionLabel = document.getElementById('version-label');
-if (versionLabel && defaults.version) versionLabel.textContent = 'webibm3483 v' + defaults.version;
+if (versionLabel && defaults.version) versionLabel.textContent = defaults.version;
 
 drawPoweredOff();
 open();

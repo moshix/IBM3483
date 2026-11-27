@@ -1,18 +1,21 @@
 // Copyright 2026 by moshix. All rights reserved.
 
-// Command appwebibm3483 is the desktop launcher: it runs the emulated
-// IBM 3483 3270 terminal for this computer only (loopback), opens it in
-// the default browser, and quits a while after the last browser tab
-// closes. Adapted from appweb5250 (../web5250/cmd/appweb5250).
+// Command appwebibm3483 is the desktop app: it runs the emulated IBM 3483
+// 3270 terminal for this computer only (loopback) and shows it in a window
+// of its own (the system's web engine: WKWebView on macOS, WebKitGTK on
+// Linux), so no browser is needed. Closing the window quits the app.
+// Adapted from appweb5250 (../web5250/cmd/appweb5250).
 //
 // Usage: appwebibm3483 [-listen 127.0.0.1:53483] [-model 2]
 //
-//	[-romdir DIR] [-host h] [-port p] [-idle-exit 30s] [-no-browser]
-//	[-foreground]
+//	[-romdir DIR] [-host h] [-port p] [-browser] [-no-browser]
+//	[-idle-exit 30s] [-foreground]
 //
-// It returns to the shell as soon as the terminal is serving; the server
-// runs on in the background until its last browser tab closes
-// (detach.go). -foreground (or -idle-exit 0) keeps it in the shell.
+// Started from a shell it returns to the prompt at once and the window
+// (or server) runs on in the background (detach.go); -foreground keeps it
+// in the shell. -browser opens the default browser instead of the window
+// (also the fallback for a build without cgo or a Linux box without a
+// display); the app then quits a while after the last tab closes.
 package main
 
 import (
@@ -52,34 +55,46 @@ func main() {
 	port := flag.Int("port", 3270, "default TN3270 port")
 	hostTLS := flag.Bool("host-tls", false, "connect to the TN3270 host over TLS (usually port 992)")
 	idle := flag.Duration("idle-exit", 30*time.Second,
-		"quit this long after the last tab closes (0 = never)")
-	noBrowser := flag.Bool("no-browser", false, "only print the URL")
+		"browser modes: quit this long after the last tab closes (0 = never)")
+	browser := flag.Bool("browser", false,
+		"open the terminal in the default browser instead of its own window")
+	noBrowser := flag.Bool("no-browser", false, "only print the URL (no window, no browser)")
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	foreground := flag.Bool("foreground", false,
 		"stay in the shell until quit (default: return to the shell at once)")
+	// Finder may add -psn_0_12345 (its process serial number) when it
+	// starts the .app; the flag package would reject it
+	os.Args = dropPSN(os.Args)
 	flag.Parse()
 	if *showVersion {
 		fmt.Println("appwebibm3483", version)
 		return
 	}
-	// With -idle-exit 0 nothing would ever stop a background server, so
-	// it then stays in the foreground, where Ctrl-C ends it.
-	if !*foreground && *idle > 0 && !isServerChild() {
+	mode := chooseUI(*noBrowser, *browser, windowSupported())
+	if shouldDetach(mode, *foreground, *idle, stdinIsTerminal()) && !isServerChild() {
 		os.Exit(runInBackground(os.Stdout))
 	}
-	if err := validateListen(*listenAddr); err != nil {
+	// fail reports a startup error. Started from the desktop there is no
+	// terminal to read it in, so the window mode also shows it in a box.
+	fail := func(err error) {
+		if mode == modeWindow && !stdinIsTerminal() && !isServerChild() {
+			showAlert(appTitle+" failed to start", err.Error())
+		}
 		log.Fatal(err)
+	}
+	if err := validateListen(*listenAddr); err != nil {
+		fail(err)
 	}
 	_, where, err := board.ROMSource(*romDir, "3483")
 	if err != nil {
-		log.Fatal(err)
+		fail(err)
 	}
 
 	explicit := false
 	flag.Visit(func(f *flag.Flag) { explicit = explicit || f.Name == "listen" })
 	ln, err := listen(*listenAddr, explicit)
 	if err != nil {
-		log.Fatal(err)
+		fail(err)
 	}
 	addr := ln.Addr().(*net.TCPAddr)
 
@@ -94,14 +109,24 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	mon := newIdleMonitor(*idle, func(reason string) {
+	// the window mode ends when its window closes, never by idle time
+	grace := *idle
+	if mode == modeWindow {
+		grace = 0
+	}
+	mon := newIdleMonitor(grace, func(reason string) {
 		log.Printf("exiting: %s", reason)
 		stop()
 	})
 
+	// tab presence only matters to the browser modes' idle exit
+	extraHead := presenceScript
+	if mode == modeWindow {
+		extraHead = ""
+	}
 	srv := web.New(web.Config{
 		Model: *model, RomDir: *romDir, Host: *host, Port: *port, Version: version, HostTLS: *hostTLS,
-		ExtraHead: presenceScript,
+		ExtraHead: extraHead,
 	})
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", srv.Page)
@@ -118,14 +143,29 @@ func main() {
 		}
 	}()
 	log.Printf("appwebibm3483 %s on %s (ROM %s)", version, addr, where)
-	mon.start(startupTimeout)
-	if *noBrowser {
-		printManualURL(url)
+	if mode == modeWindow {
+		if isServerChild() {
+			serverReady("running in the background; quits when its window closes")
+		}
+		// Ctrl-C / SIGTERM close the window like the user would
+		go func() {
+			<-ctx.Done()
+			closeWindow()
+		}()
+		if err := runWindow(url, appTitle, windowW, windowH); err != nil {
+			log.Printf("%v; try -browser", err)
+		}
+		stop()
 	} else {
-		openBrowser(url)
-	}
-	if isServerChild() {
-		serverReady()
+		mon.start(startupTimeout)
+		if mode == modeURL {
+			printManualURL(url)
+		} else {
+			openBrowser(url)
+		}
+		if isServerChild() {
+			serverReady("running in the background; quits when the last tab closes")
+		}
 	}
 	<-ctx.Done()
 	shut, cancel := context.WithTimeout(context.Background(), 3*time.Second)

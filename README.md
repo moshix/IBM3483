@@ -23,17 +23,97 @@ and turns the keyboard's codes into 3270 keys.
 ## Building and running
 
 ```sh
-./build.bash          # vet, tests, then macOS universal + Linux amd64/arm64
-./bin/appwebibm3483   # desktop app: opens the browser, quits 30 s after the tab
+./build.bash          # vet, tests, then all the binaries below into bin/
+./release.bash        # publish bin/ as the GitHub release <version>
+./bin/appwebibm3483   # desktop app in its own window; closing it quits
+./bin/appwebibm3483 -browser   # the same in the default browser instead
 ./bin/webibm3483 -listen :8050 -host myhost -port 23   # multi-user server
 ./bin/webibm3483 -listen :8050 -host myhost -port 23 -lock   # public server
 ```
 
-On a Mac, `build.bash` also makes `bin/IBM 3483 Terminal.app`: the desktop
-app with an icon, started by a double click in Finder (drag it to
-Applications or the Dock). `tools/make-macos-app.bash [image] [dir]` builds
-it again with another icon picture or in another folder (default
-`~/Applications`).
+### What is in bin/
+
+There are two programs, each built for macOS (one universal binary for
+Intel and Apple Silicon) and for Linux amd64 and arm64:
+
+- **`webibm3483`, the web server.** A multi-user server: anyone with a
+  browser on the network opens its page (`-listen :8050`). It never shows
+  a window and needs no libraries (pure Go). Use it on a server.
+- **`appwebibm3483`, the desktop app.** It is for one user on their own
+  machine: it serves the terminal on loopback (127.0.0.1) only and quits
+  when you close it. There are two kinds of builds:
+  - **with its own window** (the standalone apps below): the terminal
+    runs in a window of its own with the system's web engine built in,
+    no browser needed.
+  - **without a window** (`appwebibm3483-<version>-linux-<arch>`): a plain
+    pure-Go binary that opens the terminal in the default browser. It
+    runs on any Linux, even without WebKitGTK installed.
+
+| file in `bin/` | what it is |
+|---|---|
+| `webibm3483-<version>-macos-universal`, `-linux-amd64`, `-linux-arm64` | web server |
+| `appwebibm3483-<version>-macos-universal` | macOS desktop app binary, own window |
+| `IBM3483.app`, `IBM3483-<version>-macos-app.tar.gz` | macOS standalone app (the same, with icon) |
+| `appwebibm3483-<version>-linux-amd64`, `-linux-arm64` | Linux desktop app, opens the browser |
+| `IBM3483-<version>-linux-amd64-app.tar.gz`, `-arm64-app.tar.gz` | Linux standalone app, own window |
+| `webibm3483`, `appwebibm3483` | copies of the macOS binaries, to run on this Mac |
+
+### macOS standalone app
+
+On a Mac, `build.bash` also makes `bin/IBM3483.app`: the desktop app with
+an icon, started by a double click in Finder (drag it to Applications or
+the Dock). `tools/make-macos-app.bash [image] [dir]` builds it again with
+another icon picture or in another folder (default `~/Applications`).
+For uploading (e.g. to a GitHub release, which takes files, not folders)
+it is also packed as `bin/IBM3483-<version>-macos-app.tar.gz`; unpack it
+with a double click or `tar -xzf`. The app is ad-hoc signed, not with an
+Apple Developer ID, so on another Mac the first start needs a right
+click > Open (or `xattr -dr com.apple.quarantine IBM3483.app`).
+
+The desktop app's window is the system's own web engine built into the
+program, no browser needed: Cocoa + WKWebView on macOS, GTK 3 + WebKitGTK
+4.1 on Linux. That needs cgo and, for Linux, the GTK and WebKitGTK
+libraries of a Linux system.
+
+### Linux standalone app
+
+`build.bash` builds the Linux app with its own window in a Linux
+container, so it needs Docker (on a Mac e.g. `brew install colima docker`,
+`colima start`). Without a running Docker it skips this step with a
+warning (`NO_LINUX_APP=1` skips it on purpose). The amd64 build is slower
+on an Apple Silicon Mac because it runs emulated. The first run also makes
+a build image per architecture (Ubuntu 22.04 + WebKitGTK + Go). The result
+is `bin/IBM3483-<version>-linux-<amd64|arm64>-app.tar.gz`, which holds the
+binary, an icon and `install.sh`. `tools/make-linux-app.bash <arch> [dir]`
+builds it alone.
+
+On the Linux machine:
+
+```sh
+sudo apt install libwebkit2gtk-4.1-0     # Debian/Ubuntu; Fedora: webkit2gtk4.1
+tar -xzf IBM3483-<version>-linux-amd64-app.tar.gz
+IBM3483-<version>-linux-amd64/install.sh  # into ~/.local, adds a menu entry
+IBM3483-<version>-linux-amd64/install.sh uninstall   # removes it again
+```
+
+`sudo PREFIX=/usr/local ./install.sh` installs it for all users. It
+runs on glibc 2.35 or newer (Ubuntu 22.04+, Debian 12+, Fedora 36+).
+Without a display (e.g. over ssh) it falls back to the browser or prints
+the URL. To build it on Linux without Docker:
+
+```sh
+sudo apt install libgtk-3-dev libwebkit2gtk-4.1-dev   # Debian/Ubuntu
+go build -o bin/appwebibm3483 ./cmd/appwebibm3483
+```
+
+### Releasing
+
+`./release.bash` uploads every file in `bin/` to the GitHub release named
+after the version (`internal/version/version.go`, e.g. `0.7.1`). It
+creates the release on the current commit, which must be pushed first. If
+the release exists, it replaces its files. It lists the files and asks
+before it publishes. Options: `-t title`, `-n notes` or `-F notes-file`,
+and `-y` to publish without asking. It needs `gh` (logged in).
 
 The ROM (`ibm3483ROM.bin`, IBM firmware, not committed) is embedded by
 `build.bash`; `-romdir DIR` loads it from a directory instead.

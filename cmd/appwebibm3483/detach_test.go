@@ -51,8 +51,12 @@ func TestBackgroundStart(t *testing.T) {
 	}
 	exe := buildApp(t)
 	cmd := exec.Command(exe, "-listen", "127.0.0.1:0", "-no-browser", "-idle-exit", "1s")
-	// the log file goes to a temp cache dir, not the user's
-	cmd.Env = append(os.Environ(), "HOME="+t.TempDir(), "XDG_CACHE_HOME="+t.TempDir())
+	// the log file goes to a temp cache dir, not the user's. The cache dir
+	// lies inside the temp home as on a real system (~/.cache), so the
+	// log path is shown shortened to ~/... and fits in 79 columns.
+	home := t.TempDir()
+	cmd.Env = append(os.Environ(), "HOME="+home,
+		"XDG_CACHE_HOME="+filepath.Join(home, ".cache"))
 	start := time.Now()
 	out, err := cmd.CombinedOutput() // returns only when the launcher exits
 	if err != nil {

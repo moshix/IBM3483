@@ -5,24 +5,25 @@ body {
   display: flex; flex-direction: column;
   font: 13px 'IBM Plex Mono', 'Courier New', monospace;
 }
-/* The toolbar is about 25% smaller than the page text (13px -> 10px,
-   padding and gaps alike), so it fits one row in a MacBook browser. */
+/* The toolbar text is 14px, a little larger than the page text (13px),
+   so the controls are easy to read; padding and gaps grow with it. It
+   wraps onto a second row when the window is too narrow for one. */
 #toolbar {
-  display: flex; align-items: center; gap: 6px; padding: 4px 9px;
+  display: flex; align-items: center; gap: 8px; padding: 6px 12px;
   background: #2a2a2a; border-bottom: 1px solid #444; flex-wrap: wrap;
-  font-size: 10px;
+  font-size: 14px;
 }
 #toolbar label { color: #aaa; }
 #toolbar input, #toolbar select, #toolbar button {
   background: #333; color: #eee; border: 1px solid #555;
-  padding: 2px 6px; font: inherit;
+  padding: 3px 8px; font: inherit;
 }
 #toolbar button { cursor: pointer; }
 #toolbar button:hover { background: #444; }
 /* Settings shows a gear icon in the usual button frame; line-height 0
    keeps the frame tight around the icon */
-#toolbar #btn-settings { padding: 1px 5px; line-height: 0; }
-.sep { width: 1px; height: 15px; background: #555; margin: 0 3px; }
+#toolbar #btn-settings { padding: 2px 7px; line-height: 0; }
+.sep { width: 1px; height: 21px; background: #555; margin: 0 4px; }
 /* min-height: 0 lets the screen area shrink inside the flex column, so
    the canvas can never push the status bar below the window. */
 #screen-wrap {
@@ -43,21 +44,22 @@ body {
 #zoom-controls #btn-zoom-reset { min-width: 48px; }
 #zoom-controls button:hover { background: #4ec9b0; color: #1a1a1a; }
 #toolbar, #statusbar { flex-shrink: 0; }
-/* The canvas keeps the terminal's native pixels; terminal.js sets its
-   CSS size to the largest that fits #screen-wrap (aspect ratio kept),
-   times the zoom. margin: auto centres it like flex centring would, but
+/* The canvas is the face of a 12" 4:3 CRT: terminal.js sets its CSS
+   size to the largest 4:3 box that fits #screen-wrap, times the zoom,
+   gives it the display's own pixels and draws the terminal's raster
+   into it with a dead zone of unlit glass all round (so no browser
+   scaling here). The slightly rounded corners are the tube's. margin: auto centres it like flex centring would, but
    when zoomed above 100% it overflows to the right and bottom only, so
    scrolling reaches every edge (flex centring would cut off the left
    and top). */
 #screen {
-  image-rendering: pixelated;
-  background: #000; outline: none;
+  background: #000; outline: none; border-radius: 2.5% / 3.3%;
   display: block; margin: auto; flex-shrink: 0;
 }
 /* The version, in subdued gray at the top right corner of the page
    (the right end of the toolbar), outside the terminal screen. */
 #version-label {
-  margin-left: auto; color: #666; font: 9px monospace;
+  margin-left: auto; color: #666; font: 10px monospace;
 }
 #statusbar {
   display: flex; justify-content: space-between; align-items: center;
@@ -68,7 +70,7 @@ body {
 
 /* Power switch: green when the terminal is off (press to switch on),
    red when it is running (press to switch off). */
-#toolbar #btn-power { font-weight: bold; padding: 2px 9px; }
+#toolbar #btn-power { font-weight: bold; padding: 3px 12px; }
 #toolbar #btn-power.power-off { background: #1d6b2e; border-color: #3c3; color: #fff; }
 #toolbar #btn-power.power-off:hover { background: #24863a; }
 #toolbar #btn-power.power-on { background: #6b1d1d; border-color: #c33; color: #fff; }
@@ -141,7 +143,7 @@ body {
 /* Connect button, as in web5250: teal, and red while connected (the same
    button then disconnects). */
 #toolbar #btn-connect {
-  background: #4ec9b0; color: #1a1a1a; border: none; padding: 3px 9px;
+  background: #4ec9b0; color: #1a1a1a; border: none; padding: 4px 12px;
   font-weight: bold; border-radius: 3px;
 }
 #toolbar #btn-connect:hover { background: #5fd9c0; }

@@ -7,8 +7,9 @@ package main
 // (the "server") in the background and relays the server's startup
 // output (log lines, errors, the URL) until the server reports that it
 // is serving and the browser was asked to open. The launcher then exits
-// with status 0; the server keeps running and quits by itself through
-// the idle monitor when the last browser tab closes.
+// with status 0; the server keeps running and quits by itself when its
+// window closes (or, in the browser modes, through the idle monitor when
+// the last browser tab closes).
 //
 // Launcher                         Server (env childEnv=1, own session)
 //   start server, read its output ---- stdout+stderr pipe ---->
@@ -107,11 +108,11 @@ func relayUntilReady(r io.Reader, out io.Writer) (bool, error) {
 	return false, sc.Err()
 }
 
-// serverReady is called by the background server once it serves and the
-// browser was asked to open: it tells the launcher (which then exits)
+// serverReady is called by the background server once it serves and is
+// about to show the terminal: it tells the launcher (which then exits)
 // and sends all further output to the log file, since the pipe to the
-// launcher is about to close.
-func serverReady() {
+// launcher is about to close. note says when the server quits.
+func serverReady(note string) {
 	path := logFilePath()
 	os.MkdirAll(filepath.Dir(path), 0o700)
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
@@ -119,7 +120,7 @@ func serverReady() {
 		f, _ = os.OpenFile(os.DevNull, os.O_WRONLY, 0)
 	}
 	if path != os.DevNull && f != nil {
-		log.Print("running in the background; quits when the last tab closes")
+		log.Print(note)
 		log.Printf("log: %s", shortenHome(path))
 	}
 	// a write to the closed pipe must fail quietly, not kill the server
