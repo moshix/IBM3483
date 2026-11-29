@@ -296,6 +296,19 @@ func printManualURL(url string) {
 	fmt.Println("  " + url)
 }
 
+// openLink opens a web link clicked on the terminal screen in the
+// system's default browser, as its own program outside the app's web
+// view (web.Config.OpenURL). It does not wait for the browser.
+func openLink(url string) error {
+	name, args := browserCommand(runtime.GOOS, url)
+	cmd := exec.Command(name, args...)
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	go cmd.Wait() // reap the launcher (open / xdg-open exit at once)
+	return nil
+}
+
 func openBrowser(url string) {
 	if !haveDisplay(runtime.GOOS) {
 		printManualURL(url)

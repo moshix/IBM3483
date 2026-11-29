@@ -158,6 +158,8 @@ body {
 }
 #keymap-modal .settings-item { display: flex; align-items: center; gap: 6px; }
 #keymap-modal .settings-item .settings-hint { margin-bottom: 0; }
+/* discreet copyright line at the foot of the Settings panel */
+.settings-copyright { color: #777; font-size: 9px; text-align: center; margin: 10px 0 0; }
 #keymap-modal .settings-row label { color: #ccc; font-size: 10px; }
 #keymap-modal .settings-row input[type=text] {
   background: #333; color: #eee; border: 1px solid #555; padding: 2px 5px;

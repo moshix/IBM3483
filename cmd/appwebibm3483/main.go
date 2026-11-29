@@ -127,6 +127,9 @@ func main() {
 	srv := web.New(web.Config{
 		Model: *model, RomDir: *romDir, Host: *host, Port: *port, Version: version, HostTLS: *hostTLS,
 		ExtraHead: extraHead,
+		// links clicked on the screen open in the default browser,
+		// started by the app (not window.open in the page)
+		OpenURL: openLink,
 	})
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", srv.Page)

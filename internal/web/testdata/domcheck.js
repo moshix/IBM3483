@@ -10,6 +10,11 @@ const printed = { html: '', calls: 0 };
 // atlasRGB: the colour of the first lit dot of every glyph atlas drawn
 // (putImageData), so a test can see which colours the glyphs use
 const atlasRGB = [];
+// lineRects: every 1-pixel-high rectangle (underscore and link underlines,
+// the status-row separator), so a test can see what was underlined
+const lineRects = [];
+// opened: every window.open call (a click on a web link)
+const opened = [];
 const firstDot = (img) => {
   for (let p = 0; p < img.data.length; p += 4) {
     if (img.data[p + 3]) return [img.data[p], img.data[p + 1], img.data[p + 2]].join(',');
@@ -26,6 +31,7 @@ const el = () => ({ value: '', options: [], style: {}, classList: { contains: ()
   appendChild() {}, querySelectorAll: () => [], getBoundingClientRect: () => ({ left: 0, top: 0, width: 60, height: 30 }),
   getContext: () => ({ fillRect(x, y, w, h) {
     if (this.fillStyle === 'rgba(119,255,153,0.35)') selRects.push([x, y, w, h]);
+    if (h === 1) lineRects.push([x, y, w, h]);
   }, drawImage() {},
   fillText() { fillStyles.push(this.fillStyle); },
   createImageData: (w, h) => ({ data: new Uint8ClampedArray(w * h * 4) }), putImageData(img) {
@@ -37,7 +43,16 @@ const els = {};
 global.document = { getElementById: (id) => (els[id] = els[id] || el()), createElement: () => el(),
   addEventListener() {}, querySelector: () => null, querySelectorAll: () => [],
   body: { appendChild() {}, removeChild() {} }, activeElement: null, hasFocus: () => true };
-global.window = { addEventListener() {}, innerHeight: 800, isSecureContext: true };
+// window listeners are kept (mouseup ends a click); open is recorded
+const winListeners = {};
+global.window = { addEventListener(t, f) { (winListeners[t] = winListeners[t] || []).push(f); },
+  open(u, target, features) { opened.push([u, target, features]); },
+  innerHeight: 800, isSecureContext: true };
+// APP_OPENS_LINKS=1: the page as the desktop app serves it (links are
+// opened by the app, web.Config.OpenURL)
+if (process.env.APP_OPENS_LINKS) {
+  global.window.WEBIBM3483_DEFAULTS = { model: '2', host: '', port: 3270, appOpensLinks: true };
+}
 global.navigator = { platform: 'MacIntel', userAgent: 'test' };
 // argv[3] (optional): JSON object preloaded into localStorage
 const store = process.argv[3] ? JSON.parse(process.argv[3]) : {};
@@ -123,6 +138,16 @@ try {
     metaKey: false, preventDefault() {} };
   els.screen.listeners.keydown[0](ev);
   console.log('PRINTKEY ' + printed.calls);
+  // macOS: Cmd-Q (unmapped) is left to the app menu (not prevented, not
+  // sent); a plain q is the terminal's (prevented and sent)
+  const keyEv = (code, key, meta) => {
+    const e = { code: code, key: key, ctrlKey: false, shiftKey: false, altKey: false,
+      metaKey: meta, prevented: false, preventDefault() { this.prevented = true; } };
+    sent.length = 0;
+    els.screen.listeners.keydown[0](e);
+    return { prevented: e.prevented, sent: sent.slice() };
+  };
+  console.log('CMDKEY ' + JSON.stringify({ cmdQ: keyEv('KeyQ', 'q', true), q: keyEv('KeyQ', 'q', false) }));
   // Phosphor (Settings) only while a 3472 runs; a change is saved at once
   const shown = () => els['phosphor-item'].style.display + '/' + els['color-item'].style.display;
   els['btn-power'].onclick(); // the 3483 from above: switch it off
@@ -156,4 +181,63 @@ try {
   const mono = [...new Set(atlasRGB)].sort().join(' ');
   console.log('PHOSPHOR ' + JSON.stringify({ off: off, on: on3472, colour: colour, mono: mono,
     saved: JSON.parse(store['webibm3483-settings']).phosphor }));
+  // Links: a 40x4 screen (row 3 is the status row) whose text holds web
+  // URLs, a bbs:// link and look-alikes that are not links. Every link
+  // cell is underlined, nothing else is.
+  winListeners.mouseup.forEach((f) => f({ clientX: 59, clientY: 19 })); // end the drag above
+  const lcols = 40, lrows = 4;
+  const lcells = [];
+  for (let n = 0; n < lcols * lrows; n++) lcells.push(0x10, 0x38, 0);
+  const llines = ['see www.ibm.com, or https://x.org/a_(b).',
+    'go bbs://topicDecRsts553 xbbs://topic1',
+    'http://x u@evil.com www. bbs://topic0',
+    'https://status.example.com'].map((t) => t.padEnd(lcols));
+  lineRects.length = 0;
+  msg({ type: 'screen', rows: lrows, cols: lcols, cellw: 10, cellh: 10, cells: b64s(lcells),
+    currow: 0, curcol: 0, curon: false, post: 0xAA, lines: llines });
+  // underlined cells as row:first-last runs (underlines sit 2 pixels
+  // above a cell's bottom: y = row * 10 + 8)
+  const runs = [];
+  let prev = null;
+  lineRects.filter((q) => q[1] % 10 === 8).forEach((q) => {
+    const r = (q[1] - 8) / 10, c = q[0] / 10;
+    if (prev && prev.r === r && prev.c1 === c - 1) prev.c1 = c;
+    else runs.push(prev = { r: r, c0: c, c1: c });
+  });
+  console.log('LINKS ' + runs.map((u) => u.r + ':' + u.c0 + '-' + u.c1).join(' '));
+  // a click on a cell, through the canvas's dead zone of unlit glass
+  // (0.4 of 9.6 x 7.2 inches) on the fake 60x30 bounding box
+  const at = (r, c) => {
+    const dx = 0.4 / 9.6, dy = 0.4 / 7.2;
+    return { button: 0, clientX: 60 * (dx + (c + 0.5) / lcols * (1 - 2 * dx)),
+      clientY: 30 * (dy + (r + 0.5) / lrows * (1 - 2 * dy)) };
+  };
+  const click = (r, c) => {
+    els.screen.listeners.mousedown[0](at(r, c));
+    winListeners.mouseup.forEach((f) => f(at(r, c)));
+  };
+  const sentMsgs = [];
+  lastWS.send = (t) => sentMsgs.push(JSON.parse(t));
+  msg({ type: 'status', text: 'Connected to bbs:3270' });
+  document.activeElement = els.screen; // the screen has the focus already
+  // hovering over a link shows the hand and the link as the tooltip
+  els.screen.listeners.mousemove[0](at(0, 6));
+  const hover = els.screen.style.cursor + ' ' + els.screen.title;
+  els.screen.listeners.mousemove[0](at(0, 1));
+  const away = JSON.stringify(els.screen.style.cursor + els.screen.title);
+  click(0, 6);   // www.ibm.com: opens https://www.ibm.com/
+  click(0, 30);  // https://x.org/a_(b): opens it, the '.' after it is not part
+  const webSent = sentMsgs.length;
+  console.log('LINKWEB ' + JSON.stringify({ opened: opened, sent: sentMsgs }));
+  click(1, 12);  // inside bbs://topicDecRsts553: cursor to its start, PF22
+  const bbs = sentMsgs.slice();
+  sentMsgs.length = 0;
+  click(2, 2);   // not a link: the cursor goes there, nothing opens
+  console.log('LINKCLICK ' + JSON.stringify({ hover: hover, away: away, opened: opened,
+    webSent: webSent, bbs: bbs, plain: sentMsgs }));
+  // the click that only focuses the window follows no link
+  document.activeElement = null;
+  opened.length = 0;
+  click(0, 6);
+  console.log('LINKFOCUS ' + opened.length);
 } catch (e) { console.log('RUNTIME ERROR:', e.message); process.exit(1); }

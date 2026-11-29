@@ -306,6 +306,333 @@ function selCellHasText(cells, i, statusRow) {
   return cells[i] !== 0x00 && cells[i] !== 0x10 && cells[i] !== 0x40;
 }
 
+// ── Clickable links ───────────────────────────────────────────────────
+// Web addresses shown on the screen (http://, https:// and bare www.)
+// are underlined and open in a new tab of the default browser on a click
+// (the desktop window passes window.open to the system browser, see
+// cmd/appwebibm3483/window_*). 3270BBS bbs:// links are underlined the
+// same way, but a click on one does what a user does by hand on the BBS:
+// cursor onto the link, then PF22 (followBBSLink). The grammar is ported
+// from ../tsu web3270 (terminal.js url-detect) so both clients link the
+// same text.
+//
+// Detection runs on screenLines, the displayed text per row from the
+// server: field attributes and non-display (password) cells are blanks
+// there, so a hidden URL is never linked and no link runs through an
+// attribute. One row at a time: a URL wrapped past the row's end is
+// linked only up to it, as joining rows would be a guess. The status row
+// (operator information area) is never scanned.
+
+// urlCharOK reports whether ch may appear in a URL after the scheme
+// (RFC 3986 unreserved, reserved and '%').
+function urlCharOK(ch) {
+  if (ch === undefined || ch.length !== 1) return false;
+  const c = ch.charCodeAt(0);
+  if ((c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122)) return true;
+  return "-._~:/?#[]@!$&'()*+,;=%".indexOf(ch) >= 0;
+}
+
+// urlPrefixBlocks reports whether the character before s makes the
+// candidate part of something else ("xhttp://", "bbs:/http://",
+// "a.www.") rather than a URL. A ':' after a letter is allowed, so a
+// label written without a blank ("url:https://...") still links.
+function urlPrefixBlocks(text, s) {
+  if (s === 0) return false;
+  const ch = text[s - 1];
+  const c = ch.charCodeAt(0);
+  if ((c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122)) return true;
+  if (ch === ':') {
+    const p = s >= 2 ? text.charCodeAt(s - 2) : 0;
+    return !((p >= 65 && p <= 90) || (p >= 97 && p <= 122));
+  }
+  return '+-._/@%'.indexOf(ch) >= 0;
+}
+
+// urlTrimEnd drops trailing characters that read as punctuation around
+// the URL rather than part of it. A closing ) or ] stays only when it
+// balances an opener inside the URL (https://en.wikipedia.org/wiki/A_(b)).
+function urlTrimEnd(text, bodyStart, end) {
+  for (;;) {
+    if (end <= bodyStart) return end;
+    const last = text[end - 1];
+    if (".,;:!?'*".indexOf(last) >= 0) { end--; continue; }
+    if (last === ')' || last === ']') {
+      const open = last === ')' ? '(' : '[';
+      let depth = 0;
+      for (let k = bodyStart; k < end; k++) {
+        if (text[k] === open) depth++;
+        else if (text[k] === last) depth--;
+      }
+      if (depth < 0) { end--; continue; }
+    }
+    return end;
+  }
+}
+
+// urlHostOK validates the authority (host and optional :port). User info
+// ("user@host") is refused: it is the classic way to disguise where a
+// link goes.
+function urlHostOK(auth) {
+  if (auth.length === 0 || auth.indexOf('@') >= 0) return false;
+  let host, port = null;
+  if (auth[0] === '[') {
+    // an IPv6 literal: hex digits and colons (a dotted IPv4 tail allowed)
+    const close = auth.indexOf(']');
+    if (close < 3) return false;
+    host = auth.slice(1, close);
+    const after = auth.slice(close + 1);
+    if (after !== '') {
+      if (after[0] !== ':') return false;
+      port = after.slice(1);
+    }
+    if (host.indexOf(':') < 0) return false;
+    for (const ch of host) {
+      if ('0123456789abcdefABCDEF:.'.indexOf(ch) < 0) return false;
+    }
+  } else {
+    const colon = auth.indexOf(':');
+    host = colon >= 0 ? auth.slice(0, colon) : auth;
+    if (colon >= 0) port = auth.slice(colon + 1);
+    if (host.indexOf('[') >= 0 || host.indexOf(']') >= 0) return false;
+    if (!urlIPv4OK(host) && !urlDomainOK(host)) return false;
+  }
+  if (port !== null) {
+    if (port.length < 1 || port.length > 5) return false;
+    for (const ch of port) if (ch < '0' || ch > '9') return false;
+    const n = parseInt(port, 10);
+    if (n < 1 || n > 65535) return false;
+  }
+  return true;
+}
+
+// urlIPv4OK accepts exactly four decimal octets 0-255.
+function urlIPv4OK(host) {
+  const parts = host.split('.');
+  if (parts.length !== 4) return false;
+  for (const p of parts) {
+    if (p.length < 1 || p.length > 3) return false;
+    for (const ch of p) if (ch < '0' || ch > '9') return false;
+    if (parseInt(p, 10) > 255) return false;
+  }
+  return true;
+}
+
+// urlDomainOK accepts a dotted name of at least two labels whose last
+// label (the TLD) is alphabetic or punycode ("xn--"), and "localhost" (a
+// BBS on the user's own machine shows http://localhost:<port>/ URLs).
+function urlDomainOK(host) {
+  if (host.length > 253) return false;
+  if (host.toLowerCase() === 'localhost') return true;
+  const labels = host.toLowerCase().split('.');
+  if (labels.length < 2) return false;
+  for (const l of labels) {
+    if (l.length < 1 || l.length > 63) return false;
+    if (l[0] === '-' || l[l.length - 1] === '-') return false;
+    for (const ch of l) {
+      if (!((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch === '-')) return false;
+    }
+  }
+  const tld = labels[labels.length - 1];
+  if (tld.startsWith('xn--')) return tld.length > 4;
+  if (tld.length < 2) return false;
+  for (const ch of tld) if (ch < 'a' || ch > 'z') return false;
+  return true;
+}
+
+// urlToHref turns a validated candidate into the href to open, or null.
+// URL() parsing is the final gate: nothing but http: or https: comes out.
+function urlToHref(s) {
+  let u;
+  try { u = new URL(s); } catch (err) { return null; }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+  if (u.username !== '' || u.password !== '') return null;
+  return u.href;
+}
+
+// findWebURLs returns every web URL in one row of text as {start, end,
+// href}: text.slice(start, end) is the URL as shown (end exclusive), href
+// what to open. A bare www. address opens as https://.
+function findWebURLs(text) {
+  const out = [];
+  const lower = text.toLowerCase();
+  let i = 0;
+  while (i < text.length) {
+    // the next candidate: whichever of http(s):// or www. comes first
+    const h = lower.indexOf('http', i), w = lower.indexOf('www.', i);
+    if (h < 0 && w < 0) break;
+    const s = h < 0 ? w : w < 0 ? h : Math.min(h, w);
+    let schemeLen = 0;   // characters before the host
+    let prefix = '';     // scheme added to a bare www. address
+    if (lower.startsWith('https://', s)) schemeLen = 8;
+    else if (lower.startsWith('http://', s)) schemeLen = 7;
+    else if (lower.startsWith('www.', s)) prefix = 'https://';
+    if ((schemeLen === 0 && !prefix) || urlPrefixBlocks(text, s)) {
+      i = s + 4;
+      continue;
+    }
+    const bodyStart = s + schemeLen;
+    let e = bodyStart;
+    while (e < text.length && urlCharOK(text[e])) e++;
+    e = urlTrimEnd(text, bodyStart, e);
+    // the authority runs to the first '/', '?' or '#'
+    let authEnd = bodyStart;
+    while (authEnd < e && '/?#'.indexOf(text[authEnd]) < 0) authEnd++;
+    const href = urlHostOK(text.slice(bodyStart, authEnd)) ?
+      urlToHref(prefix + text.slice(s, e)) : null;
+    if (href) {
+      out.push({ start: s, end: e, href: href });
+      i = e;
+    } else {
+      i = Math.max(bodyStart, s + 4);
+    }
+  }
+  return out;
+}
+
+// 3270BBS links look like bbs://<type><Slug><id>, e.g.
+// bbs://topicDecRstsEThAnniversar553: "bbs://" in any case on a token
+// boundary, a known type prefix (longest match), a slug of at most
+// BBS_SLUG_MAX letters, an id > 0 of digits and no letter right after
+// them. This mirrors the BBS's own parser (bbslink.go), so what is
+// underlined here is what the BBS follows on PF22.
+const BBS_LINK_PREFIXES = ['topic', 'post', 'item', 'user', 'conf', 'group', 'subject',
+  'article', 'chat', 'paste', 'poll'];
+const BBS_SLUG_MAX = 20;
+
+function bbsLetter(ch) {
+  return ch !== undefined && ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z'));
+}
+function bbsDigit(ch) { return ch !== undefined && ch >= '0' && ch <= '9'; }
+
+// bbsLinkOK validates the part after "bbs://": letters (type prefix and
+// slug), then the digits of the id, which must be > 0 and fit an int64
+// (digit strings of equal length compare like the numbers they spell).
+function bbsLinkOK(letters, digits) {
+  let k = 0;
+  while (k < digits.length && digits[k] === '0') k++;
+  const sig = digits.slice(k);
+  if (sig.length === 0) return false;
+  if (sig.length > 19 || (sig.length === 19 && sig > '9223372036854775807')) return false;
+  const head = letters.toLowerCase();
+  let matchLen = 0;
+  for (const p of BBS_LINK_PREFIXES) {
+    if (p.length <= head.length && p.length > matchLen && head.startsWith(p)) matchLen = p.length;
+  }
+  return matchLen > 0 && head.length - matchLen <= BBS_SLUG_MAX;
+}
+
+// findBBSLinks returns every bbs:// link in one row of text, like
+// findWebURLs; href is the link as shown, never opened as a URL.
+function findBBSLinks(text) {
+  const out = [];
+  const lower = text.toLowerCase();
+  let i = 0;
+  while (i < text.length) {
+    const s = lower.indexOf('bbs://', i);
+    if (s < 0) break;
+    if (s > 0 && (bbsLetter(text[s - 1]) || bbsDigit(text[s - 1]))) { // "xbbs://"
+      i = s + 6;
+      continue;
+    }
+    let j = s + 6;
+    while (j < text.length && bbsLetter(text[j])) j++;
+    let e = j;
+    while (e < text.length && bbsDigit(text[e])) e++;
+    if (!bbsLetter(text[e]) && bbsLinkOK(text.slice(s + 6, j), text.slice(j, e))) {
+      out.push({ start: s, end: e, href: text.slice(s, e) });
+    }
+    i = e > s + 6 ? e : s + 6; // nothing inside a candidate starts a second link
+  }
+  return out;
+}
+
+function isBBSLink(href) {
+  return typeof href === 'string' && href.slice(0, 6).toLowerCase() === 'bbs://';
+}
+
+// computeScreenLinks maps every cell (r * cols + c) to the href of the
+// link it is part of, or null, from the text rows. Each row is made
+// exactly cols characters, one per cell: a character that is not a
+// single UTF-16 unit becomes a NUL, which no link runs through, so string
+// indexes stay cell columns. Web URLs win over a bbs:// inside them
+// ("...?u=bbs://topic1" is part of the URL).
+function computeScreenLinks(lines, rows, cols) {
+  const links = new Array(rows * cols).fill(null);
+  for (let r = 0; r < rows - 1 && r < lines.length; r++) {
+    const chars = Array.from(lines[r] || '').slice(0, cols)
+      .map((ch) => (ch.length === 1 ? ch : '\u0000'));
+    const line = chars.join('');
+    const base = r * cols;
+    for (const m of findWebURLs(line)) {
+      for (let k = m.start; k < m.end; k++) links[base + k] = m.href;
+    }
+    for (const m of findBBSLinks(line)) {
+      let free = true;
+      for (let k = m.start; k < m.end; k++) if (links[base + k] !== null) free = false;
+      if (!free) continue;
+      for (let k = m.start; k < m.end; k++) links[base + k] = m.href;
+    }
+  }
+  return links;
+}
+
+// screenLinks returns computeScreenLinks for the screen shown now,
+// computed again only when the server sent new text or a new size (the
+// screen is redrawn twice a second for blinking).
+let linkCache = { lines: null, rows: 0, cols: 0, links: [] };
+function screenLinks(rows, cols) {
+  const c = linkCache;
+  if (c.lines !== screenLines || c.rows !== rows || c.cols !== cols) {
+    linkCache = { lines: screenLines, rows: rows, cols: cols,
+      links: computeScreenLinks(screenLines, rows, cols) };
+  }
+  return linkCache.links;
+}
+
+// linkAt is the href of the link under a screen cell, or null.
+function linkAt(cell) {
+  if (!cell || !lastScreen) return null;
+  return screenLinks(lastScreen.rows, lastScreen.cols)[cell.r * lastScreen.cols + cell.c] || null;
+}
+
+// openWebLink opens href, re-validated so nothing but http(s) leaves the
+// page. In the desktop app (defaults.appOpensLinks) the app opens it in
+// the system's default browser, outside this page: a window.open from
+// the page left the emulated terminal ignoring keys afterwards (seen in
+// WebKit and in Chrome, and gone with the open made outside the page).
+// In a plain browser it opens in a new tab; noopener keeps the new page
+// from reaching back into this one.
+function openWebLink(href) {
+  const safe = urlToHref(href);
+  if (!safe) return;
+  if (defaults.appOpensLinks) send({ type: 'open', url: safe });
+  else window.open(safe, '_blank', 'noopener,noreferrer');
+}
+
+// followBBSLink puts the 3270 cursor on the link's first character and
+// presses PF22, as a BBS user does by hand. The first character is found
+// by walking left over cells of the same link on the row (two links are
+// never adjacent: a link ends before a non-link character). The cursor
+// message is applied by the server at once, before the PF22 key reaches
+// the control unit, so the AID goes out with the cursor on the link.
+function followBBSLink(cell, href) {
+  if (!hostConnected || !lastScreen) return;
+  const links = screenLinks(lastScreen.rows, lastScreen.cols);
+  const base = cell.r * lastScreen.cols;
+  let c = cell.c;
+  while (c > 0 && links[base + c - 1] === href) c--;
+  send({ type: 'cursor', row: cell.r, col: c });
+  sendKey('fn:PF22', true);
+  sendKey('fn:PF22', false);
+}
+
+// activateLink dispatches a click on a link: bbs:// links are followed on
+// the host, everything else opens as a web page.
+function activateLink(href, cell) {
+  if (isBBSLink(href)) followBBSLink(cell, href);
+  else openWebLink(href);
+}
+
 let lastScreen = null;
 let blinkOn = true;
 let cursor = { row: 0, col: 0, on: false };
@@ -316,6 +643,7 @@ function drawScreen(rows, cols, cells) {
   ctx.fillStyle = '#000';
   ctx.fillRect(0, 0, frame.width, frame.height);
   if (!atlases) { present(); return; }
+  const links = screenLinks(rows, cols);
   for (let r = 0; r < rows; r++) {
     for (let c = 0; c < cols; c++) {
       const i = (r * cols + c) * 3;
@@ -337,7 +665,9 @@ function drawScreen(rows, cols, cells) {
         const atlas = atlases[attr & 1][hl === 2 ? 0 : v * 8 + ci];
         ctx.drawImage(atlas, code * GLYPH_W, 0, cellW, cellH, x, y, cellW, cellH);
       }
-      if (hl === 3) {
+      // underscore attribute, or a link (web URL or bbs://): the same
+      // underline, in the cell's colour
+      if (hl === 3 || links[r * cols + c]) {
         ctx.fillStyle = rgbCSS(variantColour(ci, v));
         ctx.fillRect(x, y + cellH - 2, cellW, 1);
       }
@@ -728,7 +1058,14 @@ canvas.addEventListener('mousedown', (ev) => {
   redraw();
 });
 canvas.addEventListener('mousemove', (ev) => {
-  if (!selecting) return;
+  if (!selecting) {
+    // hovering: a hand over a link, with the link as the tooltip
+    const href = linkAt(cellAt(ev));
+    canvas.style.cursor = href ? 'pointer' : '';
+    const title = !href ? '' : isBBSLink(href) ? href + ' (click = PF22)' : href;
+    if (canvas.title !== title) canvas.title = title;
+    return;
+  }
   const cell = cellAt(ev);
   if (cell) {
     sel.b = cell;
@@ -740,9 +1077,13 @@ window.addEventListener('mouseup', (ev) => {
   selecting = false;
   const still = downAt && Math.hypot(ev.clientX - downAt.x, ev.clientY - downAt.y) < CLICK_SLOP_PX;
   if (sel && (still || (sel.a.r === sel.b.r && sel.a.c === sel.b.c))) {
-    // a click (no drag): move the cursor there, except on the status
-    // row and for the click that only focused the screen
-    if (hostConnected && lastScreen && sel.a.r < lastScreen.rows - 1 && !clickFocuses) {
+    // a click (no drag) on a link follows it (activateLink); elsewhere it
+    // moves the cursor there, except on the status row. The click that
+    // only focused the screen does neither.
+    const href = clickFocuses ? null : linkAt(sel.a);
+    if (href) {
+      activateLink(href, sel.a);
+    } else if (hostConnected && lastScreen && sel.a.r < lastScreen.rows - 1 && !clickFocuses) {
       send({ type: 'cursor', row: sel.a.r, col: sel.a.c });
     }
     sel = null;
@@ -969,6 +1310,11 @@ function onKey(ev, down) {
     if (down) armPaste();
     return;
   }
+  // macOS app and system shortcuts (Cmd-Q, Cmd-W, Cmd-H, Cmd-M, ...) are
+  // left to the app unless mapped to a terminal function: WKWebView hands
+  // Cmd keys to the page first, and a preventDefault here kept them from
+  // the app menu (Cmd-Q did nothing). Cmd never types on the terminal.
+  if (IS_MAC && ev.metaKey && !keymap[getKeyId(ev)]) return;
   ev.preventDefault();
   if (down) {
     const fn = keymap[getKeyId(ev)];

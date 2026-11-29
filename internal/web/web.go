@@ -15,6 +15,7 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -45,6 +46,13 @@ type Config struct {
 	// ExtraHead is HTML inserted before </head> (the desktop app adds its
 	// tab-presence script here).
 	ExtraHead string
+	// OpenURL, when set, opens a web link clicked on the screen outside
+	// the page (the desktop app: the system's default browser). The page
+	// then sends the link here ("open") instead of calling window.open,
+	// which left the emulated terminal ignoring keys after the click.
+	// Unset on a plain server, which may run on another machine than
+	// the browser.
+	OpenURL func(url string) error
 }
 
 // Server serves the terminal page and its WebSocket.
@@ -94,6 +102,8 @@ type pageDefaults struct {
 	Port    int    `json:"port"`
 	Version string `json:"version"`
 	Locked  bool   `json:"locked,omitempty"` // host and port fixed by the server
+	// AppOpensLinks: web links are sent to the server to open (OpenURL)
+	AppOpensLinks bool `json:"appOpensLinks,omitempty"`
 }
 
 // Page returns index.html with the server defaults injected as a JS
@@ -111,7 +121,7 @@ func (s *Server) Page(w http.ResponseWriter, r *http.Request) {
 	// json.Marshal escapes <, > and & so the values cannot end the script
 	defaults, _ := json.Marshal(pageDefaults{
 		Model: s.cfg.Model, Host: s.cfg.Host, Port: s.cfg.Port, Version: s.cfg.Version,
-		Locked: s.cfg.Lock,
+		Locked: s.cfg.Lock, AppOpensLinks: s.cfg.OpenURL != nil,
 	})
 	inject := "<script>window.WEBIBM3483_DEFAULTS=" + string(defaults) + ";</script>" +
 		s.cfg.ExtraHead + "</head>"
@@ -122,7 +132,7 @@ func (s *Server) Page(w http.ResponseWriter, r *http.Request) {
 
 // clientMsg is a message from the browser.
 type clientMsg struct {
-	Type  string `json:"type"` // "power", "poweroff", "key", "paste", "connect", "disconnect"
+	Type  string `json:"type"` // "power", "poweroff", "key", "paste", "cursor", "open", "connect", "disconnect"
 	Model string `json:"model,omitempty"`
 	// Terminal is the terminal to switch on ("power"): "3483" or "3472"
 	Terminal string `json:"terminal,omitempty"`
@@ -134,6 +144,37 @@ type clientMsg struct {
 	Codepage string `json:"codepage,omitempty"`
 	// Text is clipboard text to type into the terminal ("paste")
 	Text string `json:"text,omitempty"`
+	// Row and Col (0-based) are where a click puts the cursor ("cursor")
+	Row int `json:"row"`
+	Col int `json:"col"`
+	// URL is a clicked web link to open ("open")
+	URL string `json:"url,omitempty"`
+}
+
+// maxLinkURL is the longest link "open" accepts; a screen row is at most
+// 132 characters, so anything longer did not come from a click.
+const maxLinkURL = 2048
+
+// webLink returns url in canonical form when it is safe to hand to the
+// system's browser: absolute http or https with a host, no user info
+// (the classic way to disguise where a link goes), no control
+// characters. The page checks the same; this is the server's own gate,
+// as anything that can reach the WebSocket can send "open".
+func webLink(raw string) (string, bool) {
+	if raw == "" || len(raw) > maxLinkURL {
+		return "", false
+	}
+	for _, r := range raw {
+		if r < 0x20 || r == 0x7F {
+			return "", false
+		}
+	}
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") ||
+		u.Host == "" || u.User != nil || u.Opaque != "" {
+		return "", false
+	}
+	return u.String(), true
 }
 
 // serverMsg is a message to the browser.
@@ -329,6 +370,25 @@ func (s *Server) WS(w http.ResponseWriter, r *http.Request) {
 					must(serverMsg{Type: "status", Text: "Paste ignored: the previous paste is still being typed"})
 				case truncated:
 					must(serverMsg{Type: "status", Text: fmt.Sprintf("Pasting only the first %d characters", emu.MaxPasteChars)})
+				}
+			}
+		case "cursor":
+			// a click on the screen puts the host session's cursor there,
+			// as a 3274 does for cursor positioning. It is applied here,
+			// before any key that follows it in the stream reaches the
+			// control unit, so a bbs:// click (cursor, then PF22) sends
+			// its AID with the cursor on the link.
+			if host != nil {
+				host.MoveCursor(m.Row, m.Col)
+			}
+		case "open":
+			// a clicked web link, opened by the desktop app (OpenURL); a
+			// plain server ignores it
+			if s.cfg.OpenURL != nil {
+				if link, ok := webLink(m.URL); ok {
+					if err := s.cfg.OpenURL(link); err != nil {
+						must(serverMsg{Type: "status", Text: fit79("Cannot open the link: " + err.Error())})
+					}
 				}
 			}
 		case "key":
