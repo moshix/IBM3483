@@ -120,59 +120,87 @@ func (c *Controller) write(feat uint8, addr int, data []uint8) {
 	c.cmd(cmdWriteData|feat, data...)
 }
 
-// oiaText returns the OIA line as text: the connection indicator and the
-// keyboard state, as a 3274 shows them (kept within column 79).
-func oiaText(scr tn3270.ScreenState, cols int) []rune {
-	line := []rune(pad("", cols))
-	put := func(col int, s string) {
-		for i, r := range s {
-			if col+i < len(line) && col+i < 79 {
-				line[col+i] = r
+// Status-line (OIA) symbols. Buffer codes C0-FF are the terminal's OIA
+// glyphs; the meanings below were read off the 3483's and the 3472's
+// font (both have the same glyphs there) and match the codes oec, an
+// open-source 3174 replacement, writes to a real 3483 [C].
+const (
+	oiaReady     = 0xFC // "4" in a box: attached to a 3274/3174
+	oiaOnlineA   = 0xFD // underlined "A": online, CUT mode
+	oiaMyJob     = 0xFF // a person in a box: an LU-LU session is up
+	oiaX         = 0xF6 // the big X: input inhibited
+	oiaClockL    = 0xF4 // left half of the clock (time wait)
+	oiaClockR    = 0xF5 // right half of the clock
+	oiaArrowL    = 0xF8 // <- (with oiaOperator: "go elsewhere")
+	oiaArrowR    = 0xD8 // ->
+	oiaOperator  = 0xDB // the operator (a stick figure): operator error
+	oiaInsert    = 0xD3 // the insert-mode caret
+	oiaCommCheck = 0xF0 // the lightning bolt: communication check
+)
+
+// oiaCodes returns the OIA line as buffer codes: the readiness and
+// connection indicators (columns 0-2, SSCP at 3), the input-inhibited
+// message area from column 8 and the insert indicator at column 51, as
+// a 3274 shows them. Nothing is written past column 78, so the line
+// stays within the 79 usable columns.
+func oiaCodes(scr tn3270.ScreenState, cols int) []uint8 {
+	line := make([]uint8, cols)
+	for i := range line {
+		line[i] = cgSpace
+	}
+	// put writes buffer codes from col on, clipped to column 78; text
+	// converts a string to buffer codes for it.
+	put := func(col int, codes ...uint8) {
+		for _, c := range codes {
+			if col < len(line) && col < 79 {
+				line[col] = c
 			}
+			col++
 		}
 	}
-	if scr.Conn == tn3270.StateTN3270 || scr.Conn == tn3270.StateTN3270E {
-		put(0, "4A")
+	text := func(s string) []uint8 {
+		var codes []uint8
+		for _, r := range s {
+			codes = append(codes, toCG(r))
+		}
+		return codes
+	}
+	// sym prefixes buffer codes to more codes (for "X" + a message).
+	sym := func(first []uint8, rest ...uint8) []uint8 { return append(first, rest...) }
+	connected := scr.Conn == tn3270.StateTN3270 || scr.Conn == tn3270.StateTN3270E
+	if connected {
+		put(0, oiaReady, oiaOnlineA)
 		if scr.SSCP {
-			put(3, "SSCP")
+			put(3, text("SSCP")...)
+		} else {
+			put(2, oiaMyJob)
 		}
 	}
 	switch scr.Lock {
 	case tn3270.LockSystem:
-		put(8, "X SYSTEM")
+		put(8, sym([]uint8{oiaX}, text(" SYSTEM")...)...)
 	case tn3270.LockClock:
-		put(8, "X ( )")
+		put(8, oiaX, cgSpace, oiaClockL, oiaClockR)
 	case tn3270.LockWrongPlace:
-		put(8, "X <-S->")
+		put(8, oiaX, cgSpace, oiaArrowL, oiaOperator, oiaArrowR)
 	case tn3270.LockNumeric:
-		put(8, "X NUM")
+		put(8, sym([]uint8{oiaX, cgSpace, oiaOperator}, text("NUM")...)...)
 	case tn3270.LockTooMuch:
-		put(8, "X S>")
+		put(8, sym([]uint8{oiaX, cgSpace, oiaOperator}, text(">")...)...)
 	case tn3270.LockMinusFunction:
-		put(8, "X -f")
+		put(8, sym([]uint8{oiaX}, text(" -f")...)...)
 	case tn3270.LockNotConnected:
-		put(8, "X -[]")
+		put(8, oiaX, cgSpace, oiaCommCheck)
 	}
 	if scr.Insert {
-		put(51, "^")
+		put(51, oiaInsert)
 	}
 	return line
 }
 
-func pad(s string, n int) string {
-	for len(s) < n {
-		s += " "
-	}
-	return s
-}
-
 // writeOIA writes the status line when it changed.
 func (c *Controller) writeOIA(scr tn3270.ScreenState) {
-	text := oiaText(scr, scr.Cols)
-	codes := make([]uint8, len(text))
-	for i, r := range text {
-		codes[i] = toCG(r)
-	}
+	codes := oiaCodes(scr, scr.Cols)
 	if c.oia != nil && string(c.oia) == string(codes) {
 		return
 	}

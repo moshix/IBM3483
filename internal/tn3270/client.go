@@ -219,6 +219,7 @@ func (c *Client) Run() error {
 		c.ended = true
 		c.connMu.Unlock()
 		c.closeConn()
+		c.abortTransfer("Transfer failed: the host connection ended")
 		c.changed()
 	}()
 	c.changed()
@@ -246,9 +247,11 @@ func (c *Client) Run() error {
 			}
 			return err
 		}
+		traceRecord("host", rec)
 		if perr := c.processRecordSafe(rec, st.isE()); perr != nil {
 			return perr
 		}
+		c.ftDispatch()
 		c.changed()
 	}
 }

@@ -1724,14 +1724,30 @@ A character the font cannot show at all also displays as `?`.
 
 The status line (OIA) is a separate row outside the presentation space.
 The host can never address it. It is drawn in blue and never goes past
-column 79. Its contents:
+column 79. It uses the terminal's own OIA glyphs, buffer codes C0-FF
+(the same on the 3483 and the 3472, and the codes oec writes to a real
+3483):
+
+| Code | Glyph |
+|---|---|
+| FC | `4` in a box (ready) |
+| FD | underlined `A` (online) |
+| FF | a person in a box (my job: an LU-LU session) |
+| F6 | the big X (input inhibited) |
+| F4 F5 | the clock, left and right half |
+| F8, D8 | arrows left and right |
+| DB | the operator (a stick figure) |
+| F0 | the lightning bolt (communication check) |
+| D3 | the insert caret |
+
+Its contents:
 
 | Column | Content | When |
 |---|---|---|
-| 0 | `4A` | connected in TN3270 or TN3270E |
-| 3 | `SSCP` | SSCP-LU mode |
-| 8 | `X SYSTEM`, `X ( )`, `X <-S->`, `X NUM`, `X S>`, `X -f`, `X -[]` | according to lockReason (§13.1) |
-| 51 | `^` | insert mode |
+| 0-2 | FC FD FF | connected in TN3270 or TN3270E |
+| 0-1, 3 | FC FD, then `SSCP` | SSCP-LU mode |
+| 8 | X + ` SYSTEM`, clock, ←operator→, operator `NUM`, operator `>`, ` -f`, lightning bolt | according to lockReason (§13.1): System, Clock, WrongPlace, Numeric, TooMuch, MinusFunction, NotConnected |
+| 51 | D3 | insert mode |
 
 When `alarms` goes up, sound the alarm once. Erase/Write Alternate to a
 different column count reformats the display (for example from 80 to

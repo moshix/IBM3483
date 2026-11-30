@@ -224,6 +224,24 @@ func TestTerminalJSRuns(t *testing.T) {
 	if !strings.Contains(string(out), "LINKFOCUS 0") {
 		t.Errorf("focus click followed a link:\n%s", out)
 	}
+	// file transfer: TRANSFER shows once connected and opens the dialog;
+	// Start sends ft_start with the options; the streamed download is
+	// saved (link click) under the server's name with all its chunks and
+	// the dialog closes; an upload answers "want" with the file, at EOF
+	for _, want := range []string{
+		`FT {"link":"","open":true,"start":{"type":"ft_start","direction":"receive",` +
+			`"hostFile":"MY.DATA","hostType":"tso","ascii":true,"cr":true,"remap":true,"bufferSize":4096}`,
+		`"clicked":["MY.DATA.txt"],"saved":"HELLO WORLD\n","after":{"open":false,` +
+			`"status":"Transfer complete. 12 bytes"}`,
+		`{"type":"ft_upload_chunk","chunkData":"YWJj","chunkEOF":true}]`,
+		// Cancel asks the host first, a second Cancel and closing the
+		// dialog end the transfer at once
+		`"cancel":[false,true,true]}`,
+	} {
+		if !strings.Contains(string(out), want) {
+			t.Errorf("file transfer: want %s in\n%s", want, out)
+		}
+	}
 	// in the desktop app (appOpensLinks) a web link goes to the server to
 	// open, never to window.open
 	cmd := exec.Command(node, "testdata/domcheck.js", "static/terminal.js")

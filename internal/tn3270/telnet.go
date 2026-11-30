@@ -590,6 +590,9 @@ func (s *stream) sendRecord(dataType byte, data []byte) error {
 		hdr = []byte{dataType, 0, 0, byte(seq >> 8), byte(seq)}
 	}
 	s.nmu.Unlock()
+	if tracing() {
+		traceRecord("term", append(hdr, data...))
+	}
 	return s.writeRaw(frame(hdr, data))
 }
 

@@ -8,6 +8,11 @@
 // ib_run_window returns to Go, which then shuts the server down cleanly.
 // That is why applicationShouldTerminate: answers NSTerminateCancel
 // (except at logout / shut down, which must not be held up).
+//
+// IND$FILE file transfer needs two things a bare WKWebView does not do:
+// a blob: link with a download attribute (Receive) becomes a WKDownload
+// saved where the user picks in a save panel, and <input type=file>
+// (Send) gets an NSOpenPanel. Both were ported from ../tsu's appweb3270.
 
 #import <Cocoa/Cocoa.h>
 #import <WebKit/WebKit.h>
@@ -25,8 +30,9 @@ static void stopRunLoop(void) {
 }
 
 @interface IBAppDelegate : NSObject <NSApplicationDelegate, NSWindowDelegate,
-	WKNavigationDelegate, WKUIDelegate>
+	WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate>
 @property(copy) NSString *origin; // scheme://host:port of the page
+@property(weak) NSWindow *window; // the terminal window (sheets go there)
 @end
 
 @implementation IBAppDelegate
@@ -64,6 +70,24 @@ static void stopRunLoop(void) {
 	decidePolicyForNavigationAction:(WKNavigationAction *)action
 	decisionHandler:(void (^)(WKNavigationActionPolicy))decide {
 	NSURL *url = action.request.URL;
+	// <a download> (file transfer Receive builds a blob: URL and clicks
+	// such a link). WebKit marks these with shouldPerformDownload.
+	if (@available(macOS 11.3, *)) {
+		if (action.shouldPerformDownload) {
+			if ([url.scheme isEqualToString:@"blob"] || [self isOwnPage:url]) {
+				decide(WKNavigationActionPolicyDownload);
+			} else {
+				decide(WKNavigationActionPolicyCancel);
+			}
+			return;
+		}
+	}
+	// blob: and data: are never navigated to: the terminal page would be
+	// replaced (before macOS 11.3 there is no download API at all)
+	if ([url.scheme isEqualToString:@"blob"] || [url.scheme isEqualToString:@"data"]) {
+		decide(WKNavigationActionPolicyCancel);
+		return;
+	}
 	if ([self isOwnPage:url] || [url.scheme isEqualToString:@"about"]) {
 		decide(WKNavigationActionPolicyAllow);
 		return;
@@ -90,6 +114,64 @@ static void stopRunLoop(void) {
 // reloading reconnects the page to the still running server.
 - (void)webViewWebContentProcessDidTerminate:(WKWebView *)wv {
 	[wv reload];
+}
+
+// ── downloads (file transfer Receive) ───────────────────────────────────
+
+- (void)webView:(WKWebView *)wv navigationAction:(WKNavigationAction *)action
+	didBecomeDownload:(WKDownload *)download API_AVAILABLE(macos(11.3)) {
+	download.delegate = self;
+}
+
+// Where a download goes: a save panel in ~/Downloads, prefilled with the
+// name the page chose (its "Save as" field). WKDownload refuses an
+// existing destination, so a file the user agreed to replace is removed
+// first.
+- (void)download:(WKDownload *)download
+	decideDestinationUsingResponse:(NSURLResponse *)response
+	suggestedFilename:(NSString *)name
+	completionHandler:(void (^)(NSURL *))done API_AVAILABLE(macos(11.3)) {
+	NSSavePanel *panel = [NSSavePanel savePanel];
+	panel.nameFieldStringValue = name.length > 0 ? name : @"download.bin";
+	panel.directoryURL = [[NSFileManager defaultManager]
+		URLsForDirectory:NSDownloadsDirectory inDomains:NSUserDomainMask].firstObject;
+	panel.canCreateDirectories = YES;
+	[panel beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse r) {
+		if (r != NSModalResponseOK || panel.URL == nil) {
+			done(nil); // cancels the download
+			return;
+		}
+		[[NSFileManager defaultManager] removeItemAtURL:panel.URL error:nil];
+		done(panel.URL);
+	}];
+}
+
+- (void)download:(WKDownload *)download didFailWithError:(NSError *)error
+	resumeData:(NSData *)resumeData API_AVAILABLE(macos(11.3)) {
+	// a download the user cancelled in the save panel also ends here
+	if ([error.domain isEqualToString:NSURLErrorDomain] &&
+		error.code == NSURLErrorCancelled) {
+		return;
+	}
+	NSAlert *a = [NSAlert new];
+	a.messageText = @"The download failed";
+	a.informativeText = error.localizedDescription;
+	[a beginSheetModalForWindow:self.window completionHandler:nil];
+}
+
+// ── <input type=file> (file transfer Send) ──────────────────────────────
+
+- (void)webView:(WKWebView *)wv
+	runOpenPanelWithParameters:(WKOpenPanelParameters *)params
+	initiatedByFrame:(WKFrameInfo *)frame
+	completionHandler:(void (^)(NSArray<NSURL *> *))done {
+	NSOpenPanel *panel = [NSOpenPanel openPanel];
+	panel.canChooseFiles = YES;
+	panel.canChooseDirectories = params.allowsDirectories;
+	panel.allowsMultipleSelection = params.allowsMultipleSelection;
+	[panel beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse r) {
+		done(r == NSModalResponseOK ? panel.URLs : nil);
+	}];
 }
 
 @end
@@ -188,6 +270,7 @@ int ib_run_window(const char *url, const char *title, int w, int h) {
 			styleMask:style backing:NSBackingStoreBuffered defer:NO];
 		win.title = name;
 		win.delegate = del;
+		del.window = win;
 		win.releasedWhenClosed = NO;
 		win.collectionBehavior |= NSWindowCollectionBehaviorFullScreenPrimary;
 		win.contentMinSize = NSMakeSize(480, 360);

@@ -50,6 +50,7 @@
 <div id="statusbar">
   <button id="setup-link" type="button" style="display:none" title="Open the terminal's Setup (presses its Setup key)">SETUP</button>
   <button id="print-link" type="button" style="display:none" title="Print the screen (local copy) with this computer's print dialog">PRINT</button>
+  <button id="transfer-link" type="button" style="display:none" title="IND$FILE file transfer: send a file to the host or receive one from it">TRANSFER</button>
   <span id="status-text">Powered off</span>
   <span id="status-traffic" title="Bytes sent to / received from the host"></span>
   <span id="zoom-controls">
@@ -140,6 +141,111 @@
       <button class="primary" id="btn-settings-done">Close</button>
     </div>
     <p class="settings-copyright">Copyright by moshix</p>
+  </div>
+</div>
+<!-- IND$FILE file transfer (from ../tsu's web3270). The command is typed
+     into the host screen's input field (TSO READY, ISPF option 6, CMS),
+     so open it with the host waiting for a command. -->
+<div id="ft-overlay">
+  <div id="ft-modal">
+    <div class="modal-header">
+      <h2>File Transfer (IND$FILE)</h2>
+      <button class="modal-close" id="ft-close" title="Close (cancels a transfer in progress)">&times;</button>
+    </div>
+    <div id="ft-form">
+      <div class="ft-row">
+        <label>Direction:</label>
+        <label class="ft-radio"><input type="radio" name="ft-dir" value="receive" checked> Receive (download from host)</label>
+        <label class="ft-radio"><input type="radio" name="ft-dir" value="send"> Send (upload to host)</label>
+      </div>
+      <div class="ft-row">
+        <label for="ft-hostfile">Host file:</label>
+        <input type="text" id="ft-hostfile" class="ft-wide" placeholder="e.g. MY.DATASET or MYFILE TXT A">
+      </div>
+      <div id="ft-savename-row" class="ft-row">
+        <label for="ft-savename">Save as:</label>
+        <input type="text" id="ft-savename" class="ft-wide" placeholder="local file name (blank = from the host file)">
+        <button type="button" id="ft-savename-browse">Browse&hellip;</button>
+      </div>
+      <div id="ft-localfile-row" class="ft-row" style="display:none">
+        <label for="ft-localfile">Local file:</label>
+        <input type="file" id="ft-localfile">
+      </div>
+      <div class="ft-row">
+        <label>Host type:</label>
+        <label class="ft-radio"><input type="radio" name="ft-hosttype" value="tso" checked> TSO</label>
+        <label class="ft-radio"><input type="radio" name="ft-hosttype" value="vm"> VM/CMS</label>
+        <label class="ft-radio"><input type="radio" name="ft-hosttype" value="cics"> CICS</label>
+      </div>
+      <div class="ft-row">
+        <label>Mode:</label>
+        <label class="ft-radio"><input type="radio" name="ft-mode" value="ascii" checked> ASCII (text)</label>
+        <label class="ft-radio"><input type="radio" name="ft-mode" value="binary"> Binary</label>
+      </div>
+      <div class="ft-row">
+        <label class="ft-check"><input type="checkbox" id="ft-crlf" checked> CR/LF conversion</label>
+        <label class="ft-check"><input type="checkbox" id="ft-remap" checked> Remap characters</label>
+        <label class="ft-check"><input type="checkbox" id="ft-append"> Append to existing</label>
+      </div>
+      <div id="ft-tso-opts" class="ft-section" style="display:none">
+        <div class="ft-section-title">TSO options (send only)</div>
+        <div class="ft-row">
+          <label for="ft-recfm">Record format:</label>
+          <select id="ft-recfm">
+            <option value="default">Default</option>
+            <option value="fixed">Fixed (F)</option>
+            <option value="variable">Variable (V)</option>
+            <option value="undefined">Undefined (U)</option>
+          </select>
+          <label for="ft-lrecl">LRECL:</label>
+          <input type="number" id="ft-lrecl" value="0" min="0" class="ft-num">
+          <label for="ft-blksize">BLKSIZE:</label>
+          <input type="number" id="ft-blksize" value="0" min="0" class="ft-num">
+        </div>
+        <div class="ft-row">
+          <label for="ft-primary">Space:</label>
+          <input type="number" id="ft-primary" value="0" min="0" class="ft-num">
+          <label for="ft-secondary">/</label>
+          <input type="number" id="ft-secondary" value="0" min="0" class="ft-num">
+          <label for="ft-units">Units:</label>
+          <select id="ft-units">
+            <option value="default">Default</option>
+            <option value="tracks">Tracks</option>
+            <option value="cylinders">Cylinders</option>
+            <option value="avblock">Avblock</option>
+          </select>
+          <label for="ft-avblock">Avblock:</label>
+          <input type="number" id="ft-avblock" value="0" min="0" class="ft-num">
+        </div>
+      </div>
+      <div id="ft-vm-opts" class="ft-section" style="display:none">
+        <div class="ft-section-title">VM/CMS options (send only)</div>
+        <div class="ft-row">
+          <label for="ft-vm-recfm">Record format:</label>
+          <select id="ft-vm-recfm">
+            <option value="default">Default</option>
+            <option value="fixed">Fixed (F)</option>
+            <option value="variable">Variable (V)</option>
+          </select>
+          <label for="ft-vm-lrecl">LRECL:</label>
+          <input type="number" id="ft-vm-lrecl" value="0" min="0" class="ft-num">
+        </div>
+      </div>
+      <div class="ft-row">
+        <label for="ft-bufsize">DFT buffer size:</label>
+        <input type="number" id="ft-bufsize" value="4096" min="256" max="32768" class="ft-num">
+      </div>
+    </div>
+    <div id="ft-progress" style="display:none">
+      <div id="ft-progress-text">Transferring&hellip;</div>
+      <div class="ft-progress-bar"><div id="ft-progress-fill"></div></div>
+      <div id="ft-progress-bytes">0 bytes</div>
+    </div>
+    <div id="ft-error"></div>
+    <div class="modal-buttons">
+      <button id="ft-btn-cancel" style="display:none">Cancel transfer</button>
+      <button class="primary" id="ft-btn-start">Start transfer</button>
+    </div>
   </div>
 </div>
 <script src="/static/terminal.js"></script>

@@ -167,9 +167,26 @@ firmware's own factory defaults (POST mode 4).
   or amber monochrome screen at once.
 - Local screen print (Print function, Ctrl+P, or PRINT under the screen)
   goes to the computer's print dialog.
+- The status line (OIA) uses the terminal's own symbols: the boxed 4,
+  online A and my-job indicator, the X with the clock, the operator
+  between arrows, NUM, the insert caret.
+- IND$FILE file transfer (TRANSFER under the screen while connected):
+  send a file to TSO, VM/CMS or CICS or receive one, ASCII with CR/LF
+  and character conversion or binary, with TSO and VM record format
+  and space options. Open it with the host waiting for a command (TSO
+  READY, ISPF option 6, CMS Ready): the IND$FILE command is typed into
+  the input field. Files of any size are streamed both ways. The engine
+  is ../tsu's (web3270), which follows suite3270. It speaks CUT (screen
+  frames), and DFT (structured fields) for a host that sends them; the
+  Query Reply does not offer DDM, so hosts choose CUT, as for a real
+  3483 on a 3274. CUT frames are recognised as x3270 does (a skip field
+  attribute at position 1919, keyboard restored). Cancel lets the host
+  end IND$FILE cleanly; Cancel again stops waiting for it.
+- `IBM3483_TRACE=<file>` (environment) appends every record to and from
+  the host as hex, with the file transfer messages, to that file.
 - Settings are kept in the cookies ibm3483_settings and ibm3483_keymap.
-- Not yet: OIA symbols (the status line is plain text), the APL
-  character set beyond box drawing, the terminal's printer port.
+- Not yet: the APL character set beyond box drawing, the terminal's
+  printer port.
 
 Hardware notes are in code comments marked [C] confirmed, [L] likely,
 [G] guess (internal/board).

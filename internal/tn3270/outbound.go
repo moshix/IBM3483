@@ -29,6 +29,9 @@ type session struct {
 	sscpStart             int  // where the last SSCP-LU output ended
 	bound                 bool // a BIND image was received
 	lastHostError         string
+
+	ft     *FTSession // the IND$FILE transfer in progress, or nil
+	ftPost ftPending  // transfer work of the record being processed
 }
 
 // Reply modes (Set Reply Mode).
@@ -138,7 +141,12 @@ func (s *session) process3270(data []byte) bool {
 	case cmdRB:
 		s.send(s.readBuffer(s.aid))
 	case cmdRM:
-		s.send(s.readModified(s.aid, false))
+		if s.ft != nil && s.ft.wantsReadModified() {
+			// during a DFT transfer the answer is the last record sent
+			s.ftPost.readModified = true
+		} else {
+			s.send(s.readModified(s.aid, false))
+		}
 	case cmdRMA:
 		s.send(s.readModified(s.aid, true))
 	case cmdWSF:
@@ -470,6 +478,12 @@ func (s *session) writeStructuredField(d []byte) {
 				case cmdW, cmdEW, cmdEWA, cmdEAU:
 					s.process3270(sf[4:])
 				}
+			}
+		case sfTransferData:
+			// IND$FILE DFT data: handed to the transfer after the record
+			// (copied: it outlives the record)
+			if s.ft != nil {
+				s.ftPost.sfs = append(s.ftPost.sfs, append([]byte(nil), sf...))
 			}
 		}
 	}

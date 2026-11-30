@@ -867,6 +867,8 @@ function open() {
         'POST ' + post.toString(16).toUpperCase().padStart(2, '0');
     } else if (m.type === 'sound') {
       playSound(m);
+    } else if (m.type === 'ft' && m.ft) {
+      handleFT(m.ft);
     } else if (m.type === 'traffic') {
       // bytes to / from the host, shown as nnnnKB TX / NNNNNKB RX
       const kb = (n) => Math.floor(n / 1024) + 'KB';
@@ -938,6 +940,9 @@ function setHostConnected(on) {
   hostConnected = on;
   connectBtn.textContent = on ? 'Disconnect' : 'Connect';
   connectBtn.className = on ? 'disconnect' : ''; // red while connected, as in web5250
+  // file transfer is offered while a host session is up
+  document.getElementById('transfer-link').style.display = on ? '' : 'none';
+  if (!on && typeof ftHostGone === 'function') ftHostGone();
 }
 connectBtn.onclick = () => {
   if (hostConnected) {
@@ -1396,6 +1401,7 @@ function typingInForm(el) {
 for (const [type, down] of [['keydown', true], ['keyup', false]]) {
   document.addEventListener(type, (ev) => {
     if (ev.target === canvas || listeningFor || overlay.classList.contains('visible')) return;
+    if (ftDialogOpen()) return; // the transfer dialog keeps its keys
     if (typingInForm(ev.target)) return;
     if (!poweredOn) return;
     canvas.focus();
@@ -1799,3 +1805,331 @@ document.getElementById('print-link').onclick = (ev) => {
   ev.preventDefault();
   printScreen();
 };
+
+
+// ── IND$FILE file transfer ──────────────────────────────────────────
+//
+// Ported from ../tsu's web3270. TRANSFER (status bar) opens the dialog;
+// Start sends ft_start and the server types the IND$FILE command into
+// the host screen's input field, so the host must be waiting for a
+// command (TSO READY, ISPF option 6, CMS Ready). The file is streamed
+// both ways: an upload is read slice by slice in answer to the server's
+// "want" messages, a download arrives as begin, chunks, end.
+
+const ftOverlay = document.getElementById('ft-overlay');
+let ftInProgress = false;
+
+function ftDialogOpen() {
+  const o = document.getElementById('ft-overlay');
+  return !!o && o.classList.contains('visible');
+}
+
+function ftEl(id) { return document.getElementById(id); }
+function ftChecked(name) { return document.querySelector('input[name="' + name + '"]:checked').value; }
+function ftError(text) { ftEl('ft-error').textContent = text || ''; }
+
+// Save as: the File System Access API (Browse, Chromium only) writes the
+// download straight into a file the user picked; elsewhere the typed name
+// is used for an ordinary download (in the desktop app a save panel asks
+// where). The handle is captured under the Browse click because
+// showSaveFilePicker needs a user gesture, and the data arrives later.
+let ftSaveHandle = null;
+let ftSaveName = '';
+
+// defaultSaveName mirrors downloadFileName() in ft.go, so the save dialog
+// opens on the name the plain download would use.
+function defaultSaveName() {
+  const host = ftEl('ft-hostfile').value.trim();
+  let name = host.replace(/[\/\\:*?"<>| ]/g, '_').replace(/[\x00-\x1f\x7f]/g, '')
+    .replace(/^[._]+|[._]+$/g, '');
+  if (!name) return 'download.bin';
+  if (name.length > 100) name = name.slice(0, 100);
+  if (ftChecked('ft-mode') === 'ascii') name += '.txt';
+  return name;
+}
+
+async function pickSaveLocation() {
+  const nameField = ftEl('ft-savename');
+  try {
+    const handle = await window.showSaveFilePicker({
+      suggestedName: nameField.value.trim() || defaultSaveName(),
+    });
+    // the name first: a programmatic change fires no "input" event, so
+    // the handle set next survives
+    nameField.value = handle.name;
+    ftSaveHandle = handle;
+  } catch (e) {
+    // AbortError: the dialog was dismissed; leave the field alone
+  }
+}
+
+function openTransfer() {
+  if (!hostConnected) return;
+  ftError('');
+  ftOverlay.classList.add('visible');
+  updateFTVisibility();
+  ftEl('ft-hostfile').focus();
+}
+
+function closeTransfer() {
+  if (ftInProgress) cancelTransfer(true); // closing gives up at once
+  hideFTProgress();
+  ftOverlay.classList.remove('visible');
+  canvas.focus();
+}
+
+function updateFTVisibility() {
+  const isSend = ftChecked('ft-dir') === 'send';
+  const hostType = ftChecked('ft-hosttype');
+  ftEl('ft-localfile-row').style.display = isSend ? 'flex' : 'none';
+  ftEl('ft-savename-row').style.display = isSend ? 'none' : 'flex';
+  ftEl('ft-tso-opts').style.display = (isSend && hostType === 'tso') ? 'block' : 'none';
+  ftEl('ft-vm-opts').style.display = (isSend && hostType === 'vm') ? 'block' : 'none';
+}
+
+for (const el of document.querySelectorAll('input[name="ft-dir"], input[name="ft-hosttype"]')) {
+  el.addEventListener('change', updateFTVisibility);
+}
+if (!window.showSaveFilePicker) ftEl('ft-savename-browse').style.display = 'none';
+ftEl('ft-savename-browse').onclick = pickSaveLocation;
+// a hand-edited name no longer is the file the picker opened
+ftEl('ft-savename').addEventListener('input', () => { ftSaveHandle = null; });
+document.getElementById('transfer-link').onclick = (ev) => { ev.preventDefault(); openTransfer(); };
+ftEl('ft-close').onclick = closeTransfer;
+ftEl('ft-btn-cancel').onclick = () => cancelTransfer(ftCancelling);
+ftEl('ft-btn-start').onclick = startTransfer;
+document.addEventListener('keydown', (e) => {
+  if (ftDialogOpen() && e.key === 'Escape' && !ftInProgress) closeTransfer();
+});
+
+function startTransfer() {
+  ftError('');
+  if (!hostConnected) { ftError('Not connected to a host.'); return; }
+  const hostFile = ftEl('ft-hostfile').value.trim();
+  if (!hostFile) { ftError('Enter the host file name.'); return; }
+  const dir = ftChecked('ft-dir');
+  const hostType = ftChecked('ft-hosttype');
+  const msg = {
+    type: 'ft_start',
+    direction: dir,
+    hostFile: hostFile,
+    hostType: hostType,
+    ascii: ftChecked('ft-mode') === 'ascii',
+    cr: ftEl('ft-crlf').checked,
+    remap: ftEl('ft-remap').checked,
+    append: ftEl('ft-append').checked,
+    bufferSize: parseInt(ftEl('ft-bufsize').value, 10) || 4096,
+  };
+  if (dir === 'send') {
+    if (hostType === 'tso') {
+      msg.recfm = ftEl('ft-recfm').value;
+      msg.lrecl = parseInt(ftEl('ft-lrecl').value, 10) || 0;
+      msg.blksize = parseInt(ftEl('ft-blksize').value, 10) || 0;
+      msg.units = ftEl('ft-units').value;
+      msg.primarySpace = parseInt(ftEl('ft-primary').value, 10) || 0;
+      msg.secondarySpace = parseInt(ftEl('ft-secondary').value, 10) || 0;
+      msg.avblock = parseInt(ftEl('ft-avblock').value, 10) || 0;
+    } else if (hostType === 'vm') {
+      msg.recfm = ftEl('ft-vm-recfm').value;
+      msg.lrecl = parseInt(ftEl('ft-vm-lrecl').value, 10) || 0;
+    }
+    const files = ftEl('ft-localfile').files;
+    if (!files || files.length === 0) { ftError('Choose the local file to send.'); return; }
+    // not read here: streamed slice by slice in answer to "want"
+    ftUpload = { file: files[0], offset: 0, done: false };
+  }
+  ftSaveName = dir === 'receive' ? ftEl('ft-savename').value.trim() : '';
+  send(msg);
+  showFTProgress();
+}
+
+// ── Upload streaming ──
+let ftUpload = null; // { file, offset, done } while an upload runs
+
+// The server refuses a message over 128 KB (maxClientMessage) and base64
+// adds a third, so 64 KB of file per message leaves a wide margin.
+const FT_UPLOAD_CHUNK = 64 * 1024;
+
+// bytesToBase64 encodes in blocks: String.fromCharCode.apply takes one
+// argument per byte and fails (RangeError) on large arrays.
+function bytesToBase64(bytes) {
+  const BLOCK = 0x8000;
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += BLOCK) {
+    bin += String.fromCharCode.apply(null, bytes.subarray(i, i + BLOCK));
+  }
+  return btoa(bin);
+}
+
+// handleFTUploadWant answers the server's request for more of the file.
+// One request is outstanding at a time, so this is the flow control too:
+// the page never runs further ahead than the host consumes. A request
+// for more than one message's worth gets one message; the server asks
+// again when that arrived.
+async function handleFTUploadWant(msg) {
+  const up = ftUpload;
+  if (!up || up.done) return;
+  const want = Math.min(msg.bytes || FT_UPLOAD_CHUNK, FT_UPLOAD_CHUNK);
+  const end = Math.min(up.offset + want, up.file.size);
+  let slice;
+  try {
+    slice = await up.file.slice(up.offset, end).arrayBuffer();
+  } catch (e) {
+    // the file moved or its permission lapsed since it was chosen
+    ftError('Cannot read the local file: ' + e.message);
+    cancelTransfer();
+    return;
+  }
+  if (ftUpload !== up) return; // cancelled while reading
+  up.offset = end;
+  up.done = end >= up.file.size;
+  send({ type: 'ft_upload_chunk', chunkData: bytesToBase64(new Uint8Array(slice)), chunkEOF: up.done });
+}
+
+// cancelTransfer: the first Cancel lets the host leave IND$FILE cleanly
+// (the server answers its next request with an abort); force, or a
+// second Cancel while the host does not answer, ends the transfer at once.
+let ftCancelling = false;
+function cancelTransfer(force) {
+  ftUpload = null; // the next "want" is not answered
+  send({ type: 'ft_cancel', force: !!force });
+  if (!force) {
+    ftCancelling = true;
+    ftEl('ft-progress-text').textContent =
+      'Cancelling at the host\u2026 (Cancel again to stop waiting)';
+  }
+}
+
+function showFTProgress() {
+  ftInProgress = true;
+  ftCancelling = false;
+  ftEl('ft-form').style.display = 'none';
+  ftEl('ft-progress').style.display = 'block';
+  ftEl('ft-btn-start').style.display = 'none';
+  ftEl('ft-btn-cancel').style.display = '';
+  ftEl('ft-progress-text').textContent = 'Transferring…';
+  ftEl('ft-progress-bytes').textContent = '0 bytes';
+  ftEl('ft-progress-fill').className = 'busy';
+}
+
+function hideFTProgress() {
+  ftInProgress = false;
+  ftCancelling = false;
+  ftEl('ft-form').style.display = 'block';
+  ftEl('ft-progress').style.display = 'none';
+  ftEl('ft-btn-start').style.display = '';
+  ftEl('ft-btn-cancel').style.display = 'none';
+  ftEl('ft-progress-fill').className = '';
+}
+
+function formatBytes(n) {
+  if (n < 1024) return n + ' bytes';
+  if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+  return (n / (1024 * 1024)).toFixed(1) + ' MB';
+}
+
+function handleFT(f) {
+  switch (f.kind) {
+    case 'progress':
+      ftEl('ft-progress-bytes').textContent =
+        formatBytes(f.bytes || 0) + (f.direction === 'send' ? ' sent' : ' received');
+      break;
+    case 'complete': handleFTComplete(f); break;
+    case 'want': handleFTUploadWant(f); break;
+    case 'begin': handleFTDataBegin(f); break;
+    case 'chunk': handleFTDataChunk(f); break;
+    case 'end': handleFTDataEnd(f); break;
+  }
+}
+
+// handleFTComplete shows the verdict in the status bar (the server keeps
+// it within 79 columns) and, for a failure, in the dialog.
+function handleFTComplete(f) {
+  hideFTProgress();
+  ftUpload = null;
+  statusText.textContent = f.message || (f.success ? 'Transfer complete' : 'Transfer failed');
+  if (f.success) {
+    ftOverlay.classList.remove('visible');
+    canvas.focus();
+  } else {
+    ftError(f.message || 'Transfer failed');
+  }
+}
+
+// ftHostGone: the host session ended; a running transfer is over (the
+// server reports its failure too, this only resets the dialog).
+function ftHostGone() {
+  if (ftInProgress) hideFTProgress();
+  ftUpload = null;
+}
+
+// ── Download streaming ──
+// Two destinations, both fed in order:
+//   - a File System Access writable (picked with Browse): chunks go to
+//     disk as they arrive, so the file never sits in memory;
+//   - otherwise the chunks collect into a Blob that is downloaded at the
+//     end (an ordinary download cannot start before all bytes are there).
+let ftRecv = null;                   // the download in flight, or null
+let ftRecvChain = Promise.resolve(); // serialises the async writes
+
+// ftStep appends work to the chain, so chunks cannot overtake each other;
+// the catch keeps one failed write from wedging later transfers.
+function ftStep(fn) {
+  ftRecvChain = ftRecvChain.then(fn).catch((e) => {
+    console.error('file transfer save failed:', e);
+    if (ftRecv) ftRecv.failed = true;
+    ftError('Saving the file failed: ' + e.message);
+  });
+}
+
+function handleFTDataBegin(f) {
+  // a picked handle names exactly one file: spend it on this transfer
+  const handle = ftSaveHandle;
+  ftSaveHandle = null;
+  const rec = { name: ftSaveName || f.fileName || 'download', writable: null, parts: [], failed: false };
+  ftRecv = rec;
+  ftStep(async () => {
+    if (!handle) return;
+    // createWritable stages the bytes: the file is only replaced at close()
+    rec.writable = await handle.createWritable();
+    rec.name = handle.name;
+  });
+}
+
+function handleFTDataChunk(f) {
+  const rec = ftRecv;
+  if (!rec || rec.failed) return;
+  const bytes = b64(f.data);
+  ftStep(async () => {
+    if (rec.failed) return;
+    if (rec.writable) await rec.writable.write(bytes);
+    else rec.parts.push(bytes);
+  });
+}
+
+function handleFTDataEnd(f) {
+  const rec = ftRecv;
+  ftRecv = null;
+  if (!rec) return;
+  ftStep(async () => {
+    const keep = f.success && !rec.failed;
+    if (rec.writable) {
+      // a failed transfer leaves the chosen file as it was
+      if (keep) await rec.writable.close(); else await rec.writable.abort();
+      return;
+    }
+    if (!keep) return;
+    const blob = new Blob(rec.parts, { type: 'application/octet-stream' });
+    rec.parts = [];
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = rec.name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    // revoked later: the desktop app's window decides about a download
+    // asynchronously and would find the URL gone
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  });
+}

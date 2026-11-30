@@ -4,6 +4,10 @@
 // system web engine, not a browser) that shows the terminal page served
 // on loopback. Closing the window ends gtk_main, so ib_run_window returns
 // to Go, which then shuts the server down cleanly.
+//
+// IND$FILE file transfer: <input type=file> (Send) gets WebKitGTK's own
+// file chooser; a blob: link with a download attribute (Receive) becomes
+// a download saved where the user picks in a save dialog.
 
 #include <gtk/gtk.h>
 #include <webkit2/webkit2.h>
@@ -30,6 +34,13 @@ static gboolean on_decide_policy(WebKitWebView *wv, WebKitPolicyDecision *d,
 	WebKitNavigationAction *a = webkit_navigation_policy_decision_get_navigation_action(
 		WEBKIT_NAVIGATION_POLICY_DECISION(d));
 	const char *uri = webkit_uri_request_get_uri(webkit_navigation_action_get_request(a));
+	// the page's own downloads (file transfer Receive) are blob: links;
+	// they are saved, never shown in place of the terminal
+	if (type == WEBKIT_POLICY_DECISION_TYPE_NAVIGATION_ACTION &&
+		g_str_has_prefix(uri, "blob:")) {
+		webkit_policy_decision_download(d);
+		return TRUE;
+	}
 	if (type == WEBKIT_POLICY_DECISION_TYPE_NAVIGATION_ACTION &&
 		(own_page(uri) || strncmp(uri, "about:", 6) == 0)) {
 		webkit_policy_decision_use(d);
@@ -40,6 +51,36 @@ static gboolean on_decide_policy(WebKitWebView *wv, WebKitPolicyDecision *d,
 	}
 	webkit_policy_decision_ignore(d);
 	return TRUE;
+}
+
+// on_decide_destination asks where a download goes: a save dialog in the
+// Downloads folder, prefilled with the name the page chose. Cancel
+// cancels the download.
+static gboolean on_decide_destination(WebKitDownload *dl, const char *name, gpointer data) {
+	GtkWidget *d = gtk_file_chooser_dialog_new("Save the received file",
+		GTK_WINDOW(window), GTK_FILE_CHOOSER_ACTION_SAVE,
+		"_Cancel", GTK_RESPONSE_CANCEL, "_Save", GTK_RESPONSE_ACCEPT, NULL);
+	GtkFileChooser *fc = GTK_FILE_CHOOSER(d);
+	gtk_file_chooser_set_do_overwrite_confirmation(fc, TRUE);
+	const char *dir = g_get_user_special_dir(G_USER_DIRECTORY_DOWNLOAD);
+	if (dir != NULL) {
+		gtk_file_chooser_set_current_folder(fc, dir);
+	}
+	gtk_file_chooser_set_current_name(fc, name != NULL && *name ? name : "download.bin");
+	if (gtk_dialog_run(GTK_DIALOG(d)) == GTK_RESPONSE_ACCEPT) {
+		char *uri = gtk_file_chooser_get_uri(fc);
+		webkit_download_set_allow_overwrite(dl, TRUE); // confirmed above
+		webkit_download_set_destination(dl, uri);
+		g_free(uri);
+	} else {
+		webkit_download_cancel(dl);
+	}
+	gtk_widget_destroy(d);
+	return TRUE;
+}
+
+static void on_download_started(WebKitWebContext *ctx, WebKitDownload *dl, gpointer data) {
+	g_signal_connect(dl, "decide-destination", G_CALLBACK(on_decide_destination), NULL);
 }
 
 // The web process can crash or be killed; reloading reconnects the page
@@ -90,6 +131,7 @@ int ib_run_window(const char *url, const char *title, int w, int h) {
 	g_signal_connect(window, "destroy", G_CALLBACK(on_destroy), NULL);
 
 	WebKitWebContext *ctx = new_context();
+	g_signal_connect(ctx, "download-started", G_CALLBACK(on_download_started), NULL);
 	GtkWidget *wv = webkit_web_view_new_with_context(ctx);
 	g_object_unref(ctx);
 	WebKitSettings *s = webkit_web_view_get_settings(WEBKIT_WEB_VIEW(wv));

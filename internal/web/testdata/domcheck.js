@@ -21,7 +21,12 @@ const firstDot = (img) => {
   }
   return null;
 };
-const el = () => ({ value: '', options: [], style: {}, classList: { contains: () => false },
+// clicked: the download attribute of every created link that was clicked
+const clicked = [];
+const el = () => ({ value: '', options: [], style: {},
+  classList: { set: new Set(), contains(c) { return this.set.has(c); }, add(c) { this.set.add(c); },
+    remove(c) { this.set.delete(c); } },
+  click() { clicked.push(this.download); },
   contentWindow: { document: { open() {}, write(h) { printed.html += h; }, close() {} },
     focus() {}, print() { printed.calls++; } },
   remove() {},
@@ -40,8 +45,19 @@ const el = () => ({ value: '', options: [], style: {}, classList: { contains: ()
   } }),
   set innerHTML(v) {}, focus() {}, clientWidth: 1000, clientHeight: 700, offsetHeight: 30, width: 300, height: 150 });
 const els = {};
+// the checked radio button of each group (the file transfer dialog)
+const radios = { 'ft-dir': 'receive', 'ft-hosttype': 'tso', 'ft-mode': 'ascii' };
+// blobs: every Blob a download link was made for
+const blobs = [];
+const realCreate = URL.createObjectURL;
+URL.createObjectURL = (b) => { blobs.push(b); return realCreate(b); };
 global.document = { getElementById: (id) => (els[id] = els[id] || el()), createElement: () => el(),
-  addEventListener() {}, querySelector: () => null, querySelectorAll: () => [],
+  addEventListener() {}, querySelectorAll: () => [],
+  // input[name="x"]:checked: the radio button chosen in radios
+  querySelector: (q) => {
+    const m = /name="([^"]+)"\]:checked/.exec(q);
+    return m && m[1] in radios ? { value: radios[m[1]] } : null;
+  },
   body: { appendChild() {}, removeChild() {} }, activeElement: null, hasFocus: () => true };
 // window listeners are kept (mouseup ends a click); open is recorded
 const winListeners = {};
@@ -240,4 +256,47 @@ try {
   opened.length = 0;
   click(0, 6);
   console.log('LINKFOCUS ' + opened.length);
+  // IND$FILE file transfer: TRANSFER shows while connected and opens the
+  // dialog; Start sends ft_start; a download (begin, chunks, end) is
+  // saved under the derived name; an upload answers "want" with the file
+  const ftSent = [];
+  lastWS.send = (t) => ftSent.push(JSON.parse(t));
+  msg({ type: 'status', text: 'Connected to x:23' });
+  const linkShown = els['transfer-link'].style.display;
+  els['transfer-link'].onclick({ preventDefault() {} });
+  const dialogOpen = els['ft-overlay'].classList.contains('visible');
+  const byId = document.getElementById;
+  byId('ft-hostfile').value = 'MY.DATA';
+  byId('ft-crlf').checked = true;
+  byId('ft-remap').checked = true;
+  els['ft-btn-start'].onclick();
+  const ftmsg = (f) => msg({ type: 'ft', ft: f });
+  ftmsg({ kind: 'begin', fileName: 'MY.DATA.txt' });
+  ftmsg({ kind: 'chunk', data: b64s(Buffer.from('HELLO ')) });
+  ftmsg({ kind: 'chunk', data: b64s(Buffer.from('WORLD\n')) });
+  ftmsg({ kind: 'end', success: true });
+  ftmsg({ kind: 'complete', success: true, message: 'Transfer complete. 12 bytes' });
+  const afterDownload = { open: els['ft-overlay'].classList.contains('visible'),
+    status: els['status-text'].textContent };
+  // upload
+  radios['ft-dir'] = 'send';
+  byId('ft-localfile').files = [new Blob(['abc'])];
+  els['transfer-link'].onclick({ preventDefault() {} });
+  els['ft-btn-start'].onclick();
+  ftmsg({ kind: 'want', bytes: 1048576 });
+
+  // the saves and the upload read are asynchronous
+  setImmediate(async () => {
+    const saved = blobs.length ? await blobs[0].text() : null;
+    // Cancel (after the upload's slice went out): first at the host, then
+    // (again) at once; closing the dialog during a transfer gives up at
+    // once too
+    byId('ft-btn-cancel').onclick();
+    byId('ft-btn-cancel').onclick();
+    byId('ft-close').onclick();
+    const cancelForce = ftSent.filter((m) => m.type === 'ft_cancel').map((m) => m.force);
+    console.log('FT ' + JSON.stringify({ link: linkShown, open: dialogOpen,
+      start: ftSent[0], clicked: clicked, saved: saved, after: afterDownload,
+      upload: ftSent.slice(1).filter((m) => m.type !== 'ft_cancel'), cancel: cancelForce }));
+  });
 } catch (e) { console.log('RUNTIME ERROR:', e.message); process.exit(1); }

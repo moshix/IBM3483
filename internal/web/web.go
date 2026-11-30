@@ -132,7 +132,7 @@ func (s *Server) Page(w http.ResponseWriter, r *http.Request) {
 
 // clientMsg is a message from the browser.
 type clientMsg struct {
-	Type  string `json:"type"` // "power", "poweroff", "key", "paste", "cursor", "open", "connect", "disconnect"
+	Type  string `json:"type"` // "power", "poweroff", "key", "paste", "cursor", "open", "connect", "disconnect", "ft_*"
 	Model string `json:"model,omitempty"`
 	// Terminal is the terminal to switch on ("power"): "3483" or "3472"
 	Terminal string `json:"terminal,omitempty"`
@@ -149,6 +149,8 @@ type clientMsg struct {
 	Col int `json:"col"`
 	// URL is a clicked web link to open ("open")
 	URL string `json:"url,omitempty"`
+	// IND$FILE file transfer ("ft_start", "ft_upload_chunk", "ft_cancel")
+	ftClientMsg
 }
 
 // maxLinkURL is the longest link "open" accepts; a screen row is at most
@@ -179,7 +181,7 @@ func webLink(raw string) (string, bool) {
 
 // serverMsg is a message to the browser.
 type serverMsg struct {
-	Type  string `json:"type"` // "screen", "font", "status", "traffic", "sound"
+	Type  string `json:"type"` // "screen", "font", "status", "traffic", "sound", "ft"
 	Rows  int    `json:"rows,omitempty"`
 	Cols  int    `json:"cols,omitempty"`
 	CellW int    `json:"cellw,omitempty"` // dots per character cell
@@ -212,6 +214,8 @@ type serverMsg struct {
 	Tone   bool   `json:"tone,omitempty"`
 	Volume int    `json:"volume,omitempty"`
 	Clicks uint32 `json:"clicks,omitempty"`
+	// FT is a file transfer message ("ft", see ft.go)
+	FT *ftServerMsg `json:"ft,omitempty"`
 }
 
 var upgrader = websocket.Upgrader{CheckOrigin: sameOrigin}
@@ -421,6 +425,8 @@ func (s *Server) WS(w http.ResponseWriter, r *http.Request) {
 			host = cl
 			sessWG.Add(1)
 			go s.hostSession(cl, mach, m.Host, m.Port, target, &sessWG, must)
+		case "ft_start", "ft_upload_chunk", "ft_cancel":
+			ftMessage(m, host, must)
 		case "disconnect":
 			hangUp()
 			if mach != nil {
